@@ -11,7 +11,7 @@ export const RARITY_COLOR: Record<Rarity, string> = {
   LENDÁRIO: '#fbbf24',
 };
 
-export const weaponArt = (id: string) => artUrl(`weapon_${WEAPONS.findIndex((w) => w.id === getWeaponById(id).id)}`);
+export const weaponArt = (id: string) => id.startsWith('dark_') ? artUrl(`dw_${id.slice(5)}`) : id.startsWith('boss_') ? artUrl(`bw_${id.slice(5)}`) : artUrl(`weapon_${WEAPONS.findIndex((w) => w.id === getWeaponById(id).id)}`);
 export const powerArt = (id: PowerId | 'stat_eye' | 'stat_blades') => artUrl(`icon_${id}`);
 
 export const panel = 'bg-[#0d0b10]/90 border border-white/10 rounded-xl';

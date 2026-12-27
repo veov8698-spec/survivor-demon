@@ -12,7 +12,10 @@ export function createDefaultSave(): SaveData {
     totalRuns: 0,
     selectedSuitId: 'cacador_enferrujado',
     selectedBiomeId: 'bio_forest',
-    selectedDifficultyId: 'medium',
+    selectedDifficultyId: 'hard',
+    selectedSkinId: 'kael',
+    profaneFound: [],
+    version: 2,
     unlockedSuitIds: ['cacador_enferrujado'],
     discoveredCreatureIds: [1, 51, 52, 101, 151], // starter scout records
     metaRanks: {
@@ -45,9 +48,16 @@ export function loadSaveData(): SaveData {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<SaveData>;
+    const upgraded = (parsed.version ?? 1) >= 2;
     return {
       ...fallback,
       ...parsed,
+      version: 2,
+      selectedSkinId: upgraded ? parsed.selectedSkinId ?? 'kael' : 'kael',
+      selectedDifficultyId:
+        !upgraded && (parsed.selectedDifficultyId === 'easy' || parsed.selectedDifficultyId === 'medium' || !parsed.selectedDifficultyId)
+          ? 'hard'
+          : parsed.selectedDifficultyId ?? 'hard',
       weaponForge: { ...(parsed.weaponForge ?? {}) },
       metaRanks: {
         ...fallback.metaRanks,

@@ -31,6 +31,8 @@ class SoundEngine {
   private currentTrackIdx = 0;
   private bgmEnabled = true;
   private bgmDucked = false;
+  private bgmFade = 1;
+  private fadeTimer: number | null = null;
   private bgmListeners = new Set<() => void>();
   private unlockBound = false;
 
@@ -70,7 +72,7 @@ class SoundEngine {
   private computeBgmVolume(): number {
     if (this.settings.muted || !this.bgmEnabled) return 0;
     const duckMult = this.bgmDucked ? 0.42 : 1;
-    return Math.max(0, Math.min(1, this.settings.masterVolume * this.settings.ambientVolume * 0.78 * duckMult));
+    return Math.max(0, Math.min(1, this.settings.masterVolume * this.settings.ambientVolume * 0.78 * duckMult * this.bgmFade));
   }
 
   private ensureBgmElement(): HTMLAudioElement | null {
@@ -134,6 +136,21 @@ class SoundEngine {
       audio.play().catch(() => {});
     }
     this.notifyMusicChange();
+  }
+
+  /** Música de combate do chefe: troca de faixa e cresce aos poucos. */
+  startBossMusic(seconds = 6) {
+    if (this.fadeTimer !== null) window.clearInterval(this.fadeTimer);
+    this.bgmFade = 0.06;
+    this.nextTrack();
+    this.fadeTimer = window.setInterval(() => {
+      this.bgmFade = Math.min(1, this.bgmFade + 0.1 / seconds);
+      if (this.bgmAudio) this.bgmAudio.volume = this.computeBgmVolume();
+      if (this.bgmFade >= 1 && this.fadeTimer !== null) {
+        window.clearInterval(this.fadeTimer);
+        this.fadeTimer = null;
+      }
+    }, 100);
   }
 
   setMusicDucked(ducked: boolean) {
@@ -223,6 +240,12 @@ class SoundEngine {
       g.disconnect();
     };
     src.start(now);
+  }
+
+  /** Efeitos dos chefes: variação de tom a cada toque para não repetir. */
+  play3(id: string, gain = 1) {
+    const big = id === 'colossal_roar' || id === 'death_roar' || id === 'rumble' || id === 'relic';
+    this.play(id, big ? 0.6 : 0.09, gain, 0.88 + Math.random() * 0.24, 0.08, big);
   }
 
   playWeaponFire(profile: SoundProfile, gain = 1) {

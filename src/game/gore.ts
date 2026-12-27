@@ -118,7 +118,12 @@ export class GoreSystem {
   }
 
   /** Mancha permanente no chão (achatada para a perspectiva 2.5D). */
+  /** 0 sem gore · 1 reduzido · 2 completo */
+  level = 2;
+
   splat(x: number, y: number, size: number, toxic: boolean, angle = Math.random() * 6.28, alpha = 0.66) {
+    if (this.level === 0) return;
+    size *= this.level === 1 ? 0.65 : 1;
     const spr = goreSprite(12 + Math.floor(Math.random() * 4), toxic);
     if (!spr) return;
     this.stampFn(x, y, size, (ctx) => {
@@ -132,6 +137,7 @@ export class GoreSystem {
   }
 
   private mist(x: number, y: number, dirX: number, dirY: number, r: number, count: number, toxic: boolean) {
+    if (this.level === 0) return;
     for (let i = 0; i < count; i++) {
       if (this.mists.length > 90) this.mists.shift();
       const life = 0.25 + Math.random() * 0.35;
@@ -149,6 +155,7 @@ export class GoreSystem {
   }
 
   hit(x: number, y: number, altitude: number, dirX: number, dirY: number, toxic: boolean, crit: boolean) {
+    if (this.level === 0) return;
     this.mist(x, y - 16 - altitude, dirX, dirY, crit ? 22 : 13, crit ? 3 : 1, toxic);
     if (Math.random() < (crit ? 0.6 : 0.16)) {
       this.splat(x + dirX * (18 + Math.random() * 26), y + dirY * (14 + Math.random() * 18), crit ? 34 : 20, toxic);
@@ -184,7 +191,7 @@ export class GoreSystem {
     this.splat(x + dirX * 42 * scale, y + dirY * 28 * scale, 44 * scale, toxic);
     this.mist(x, y - info.h * 0.45 - info.altitude, dirX, dirY, 24 * scale, boss ? 22 : large ? 9 : 5, toxic);
 
-    const dismember = boss || info.overkill || Math.random() < 0.3;
+    const dismember = this.level === 2 && (boss || info.overkill || Math.random() < 0.3);
     if (dismember) {
       const parts = boss ? 26 : large ? 10 : 5;
       for (let i = 0; i < parts; i++) {

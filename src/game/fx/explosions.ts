@@ -1,6 +1,8 @@
 // Explosões em camadas com profundidade: clarão controlado, fogo volumétrico, fumaça,
 // detritos com sombra e crateras com relevo que permanecem no chão.
 
+import { CRATER_RIM, CRATER_SIZE, craterSprite } from './craterArt';
+
 interface Puff {
   x: number;
   y: number;
@@ -54,10 +56,8 @@ interface Blast {
 const MAX_PUFFS = 260;
 const MAX_ROCKS = 140;
 const MAX_CRATERS = 36;
-const CRATER_SIZE = 256;
 
 const puffCache = new Map<string, HTMLCanvasElement>();
-let craterCache: HTMLCanvasElement[] | null = null;
 
 function canvas(w: number, h: number) {
   const c = document.createElement('canvas');
@@ -98,111 +98,6 @@ function puffSprite(color: string, smoke: boolean): HTMLCanvasElement {
   return c;
 }
 
-/** Crateras pré-renderizadas: borda erguida iluminada por cima, poço escuro e rachaduras. */
-function craterSprites(): HTMLCanvasElement[] {
-  if (craterCache) return craterCache;
-  craterCache = [0, 1, 2, 3].map(() => {
-    const c = canvas(CRATER_SIZE, CRATER_SIZE);
-    const g = c.getContext('2d')!;
-    const mid = CRATER_SIZE / 2;
-    const R = 66;
-    const pts = Array.from({ length: 22 }, (_, i) => {
-      const a = (i / 22) * Math.PI * 2;
-      const m = 0.84 + Math.random() * 0.3;
-      return { a, x: Math.cos(a) * R * m, y: Math.sin(a) * R * m };
-    });
-    const path = (k: number, dy = 0) => {
-      g.beginPath();
-      pts.forEach((p, i) => (i ? g.lineTo(mid + p.x * k, mid + p.y * k + dy) : g.moveTo(mid + p.x * k, mid + p.y * k + dy)));
-      g.closePath();
-    };
-
-    // Fuligem ao redor
-    const soot = g.createRadialGradient(mid, mid, R * 0.7, mid, mid, mid);
-    soot.addColorStop(0, 'rgba(6,4,4,0.78)');
-    soot.addColorStop(1, 'rgba(6,4,4,0)');
-    g.fillStyle = soot;
-    g.fillRect(0, 0, CRATER_SIZE, CRATER_SIZE);
-
-    // Rachaduras
-    g.lineCap = 'round';
-    for (let i = 0; i < 9; i++) {
-      let a = (i / 9) * Math.PI * 2 + Math.random() * 0.5;
-      let x = mid + Math.cos(a) * R * 0.85;
-      let y = mid + Math.sin(a) * R * 0.85;
-      for (let s = 0; s < 4; s++) {
-        a += (Math.random() - 0.5) * 0.9;
-        const nx = x + Math.cos(a) * 14;
-        const ny = y + Math.sin(a) * 14;
-        g.strokeStyle = 'rgba(2,1,1,0.85)';
-        g.lineWidth = 5 - s;
-        g.beginPath();
-        g.moveTo(x, y);
-        g.lineTo(nx, ny);
-        g.stroke();
-        g.strokeStyle = 'rgba(190,160,135,0.22)';
-        g.lineWidth = 1;
-        g.beginPath();
-        g.moveTo(x, y + 3 - s * 0.5);
-        g.lineTo(nx, ny + 3 - s * 0.5);
-        g.stroke();
-        x = nx;
-        y = ny;
-      }
-    }
-
-    // Borda erguida
-    const rim = g.createLinearGradient(mid, mid - R, mid, mid + R);
-    rim.addColorStop(0, '#6f5b4d');
-    rim.addColorStop(0.5, '#3b2d26');
-    rim.addColorStop(1, '#171010');
-    g.fillStyle = rim;
-    path(1.14);
-    g.fill();
-
-    // Poço: a parede de cima fica na sombra e a de baixo recebe luz
-    g.save();
-    path(0.88);
-    g.clip();
-    const bowl = g.createLinearGradient(mid, mid - R, mid, mid + R);
-    bowl.addColorStop(0, '#000000');
-    bowl.addColorStop(0.55, '#130c0b');
-    bowl.addColorStop(1, '#5a4236');
-    g.fillStyle = bowl;
-    g.fillRect(0, 0, CRATER_SIZE, CRATER_SIZE);
-    const pit = g.createRadialGradient(mid, mid - 6, 4, mid, mid, R * 0.75);
-    pit.addColorStop(0, 'rgba(0,0,0,0.92)');
-    pit.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = pit;
-    g.fillRect(0, 0, CRATER_SIZE, CRATER_SIZE);
-    g.restore();
-
-    // Aresta iluminada e pedras soltas
-    g.strokeStyle = 'rgba(214,180,150,0.5)';
-    g.lineWidth = 2;
-    path(0.88, 1.5);
-    g.stroke();
-    for (let i = 0; i < 34; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const d = R * (1 + Math.random() * 0.55);
-      const x = mid + Math.cos(a) * d;
-      const y = mid + Math.sin(a) * d;
-      const s = 2 + Math.random() * 6;
-      g.fillStyle = 'rgba(0,0,0,0.6)';
-      g.fillRect(x - s / 2 + 2, y - s / 2 + 3, s, s * 0.8);
-      g.fillStyle = Math.random() < 0.5 ? '#4a3a31' : '#2c211d';
-      g.beginPath();
-      g.moveTo(x - s, y + s * 0.4);
-      g.lineTo(x - s * 0.2, y - s * 0.8);
-      g.lineTo(x + s, y);
-      g.lineTo(x + s * 0.3, y + s * 0.6);
-      g.fill();
-    }
-    return c;
-  });
-  return craterCache;
-}
-
 export class ExplosionSystem {
   private puffs: Puff[] = [];
   private rocks: Rock[] = [];
@@ -235,7 +130,7 @@ export class ExplosionSystem {
         near.r = Math.min(110, Math.max(near.r, cr) * 1.05);
         near.color = color;
       } else {
-        this.craters.push({ x, y, r: cr, age: 0, life: 75, variant: (Math.random() * 4) | 0, color });
+        this.craters.push({ x, y, r: cr, age: 0, life: 75, variant: (Math.random() * 6) | 0, color });
         if (this.craters.length > MAX_CRATERS) this.craters.shift();
       }
     }
@@ -330,14 +225,13 @@ export class ExplosionSystem {
 
   /** Crateras e brasas: desenhado abaixo dos personagens. */
   renderGround(ctx: CanvasRenderingContext2D) {
-    const sprites = craterSprites();
-    ctx.save();
+        ctx.save();
     for (const c of this.craters) {
       const fade = Math.min(1, (c.life - c.age) / 12);
-      const w = (CRATER_SIZE / 66) * c.r * 0.82;
-      const h = w * 0.6;
+      const w = (CRATER_SIZE / CRATER_RIM) * c.r * 0.86;
+      const h = w * 0.66;
       ctx.globalAlpha = fade;
-      ctx.drawImage(sprites[c.variant], c.x - w / 2, c.y - h / 2, w, h);
+      ctx.drawImage(craterSprite(c.variant), c.x - w / 2, c.y - h / 2, w, h);
       const heat = 1 - c.age / 3.5;
       if (heat > 0) {
         ctx.globalCompositeOperation = 'lighter';

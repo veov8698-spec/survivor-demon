@@ -1,3 +1,5 @@
+import { drawHunterSprite } from './hunterRender';
+import { getHunterSkinId } from './spriteAtlas';
 import {
   CreatureAnimState,
   CreatureDefinition,
@@ -204,6 +206,7 @@ export interface ArticulatedHunterDrawOpts {
   aimAngle?: number; // world radians
   recoilOffset?: number;
   reloadProgress?: number;
+  landProgress?: number;
   weapon?: WeaponDefinition | null;
   weaponLevel?: number;
   hitFlash?: boolean;
@@ -229,6 +232,9 @@ export function drawArticulatedHunter(
   const isHurt = opts.anim === 'hurt';
   const isReload = opts.anim === 'reload';
   const isPower = opts.anim === 'power';
+
+  // Caçadores v4: sprite próprio com a arma na mão
+  if (drawHunterSprite(ctx, getHunterSkinId(), opts)) return;
 
   // Uncut Sprite Studio Pipeline: full-body Unarmed Idle + 4-Step Wide-Leg Run frames + dynamic 1H/2H weapon mount (ZERO body slicing!)
   if (renderStudioHunter(ctx, suit, opts)) {

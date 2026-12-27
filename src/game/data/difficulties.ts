@@ -78,7 +78,7 @@ export const DIFFICULTIES: DifficultyDefinition[] = [
   },
   {
     id: 'extreme',
-    name: 'Extreme',
+    name: 'Extremo',
     tier: 6,
     enemyCountMult: 1.98,
     hpMult: 2.55,

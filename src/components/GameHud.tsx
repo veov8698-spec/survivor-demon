@@ -3,6 +3,8 @@ import { getPowerById } from '../game/data/powers';
 import { getWeaponById } from '../game/data/weapons';
 import { formatTimeMMSS } from '../game/rules';
 import { HudSnapshot } from '../game/types';
+import { CrimsonFluidBar } from './hud/CrimsonFluidBar';
+import { RageMeter } from './hud/RageMeter';
 import { powerArt, weaponArt } from './ui';
 
 interface GameHudProps {
@@ -13,11 +15,33 @@ interface GameHudProps {
   onSelectWeapon: (index: number) => void;
   onTriggerPower: (key: 'Q' | 'E' | 'R' | 'T') => void;
   onSkipIntro: () => void;
+  onSkill: () => void;
+  onActivateRage: () => void;
   onVirtualStick: (x: number, y: number) => void;
   onMobileDodge: () => void;
 }
 
 const iconBtn = 'pointer-events-auto w-9 h-9 rounded-lg bg-black/60 border border-white/10 hover:border-white/40 flex items-center justify-center text-sm cursor-pointer';
+
+/** Ornate glowing crimson vortex sigil matching the dark-fantasy pact mark */
+const PactSigil: React.FC = () => (
+  <svg aria-hidden="true" viewBox="0 0 28 28" className="w-5 h-5 shrink-0 drop-shadow-[0_0_8px_rgba(255,36,28,0.85)]">
+    <defs>
+      <radialGradient id="pact-core" cx="50%" cy="50%" r="55%">
+        <stop offset="0%" stopColor="#ffb494" />
+        <stop offset="40%" stopColor="#ff2424" />
+        <stop offset="100%" stopColor="#7f080e" />
+      </radialGradient>
+    </defs>
+    <path
+      d="M14 2.5 C17.8 5.2 17.5 10 14.5 12.2 C19.5 10.2 24 12.2 25.2 16.5 C21.2 15.2 17.6 16.2 16 14.8 C19.2 18.6 18.6 23.8 14 25.5 C10.4 22.8 10.6 18 13.5 15.8 C8.5 17.8 4 15.8 2.8 11.5 C6.8 12.8 10.4 11.8 12 13.2 C8.8 9.4 9.4 4.2 14 2.5 Z"
+      fill="url(#pact-core)"
+      stroke="#ff7a59"
+      strokeWidth="0.7"
+    />
+    <circle cx="14" cy="14" r="2.2" fill="#2b0205" stroke="#ff5e3a" strokeWidth="0.8" />
+  </svg>
+);
 
 const Stick: React.FC<{ onMove: (x: number, y: number) => void }> = ({ onMove }) => {
   const base = useRef<HTMLDivElement>(null);
@@ -55,7 +79,19 @@ const Stick: React.FC<{ onMove: (x: number, y: number) => void }> = ({ onMove })
   );
 };
 
-export const GameHud: React.FC<GameHudProps> = ({ hud, muted, onToggleMute, onTogglePause, onSelectWeapon, onTriggerPower, onSkipIntro, onVirtualStick, onMobileDodge }) => {
+export const GameHud: React.FC<GameHudProps> = ({
+  hud,
+  muted,
+  onToggleMute,
+  onTogglePause,
+  onSelectWeapon,
+  onTriggerPower,
+  onSkipIntro,
+  onSkill,
+  onActivateRage,
+  onVirtualStick,
+  onMobileDodge,
+}) => {
   const [isTouch] = useState(() => window.matchMedia('(pointer: coarse)').matches);
 
   if (hud.phase === 'intro') {
@@ -73,9 +109,11 @@ export const GameHud: React.FC<GameHudProps> = ({ hud, muted, onToggleMute, onTo
     );
   }
 
-  const hp = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
-  const xp = Math.max(0, Math.min(100, (hud.xp / Math.max(1, hud.xpToNext)) * 100));
+  const hpRatio = Math.max(0, Math.min(1, hud.hp / Math.max(1, hud.maxHp)));
+  const shieldRatio = Math.max(0, Math.min(1, hud.shield / Math.max(1, hud.maxHp)));
+  const xpRatio = Math.max(0, Math.min(1, hud.xp / Math.max(1, hud.xpToNext)));
   const blood = Math.max(0, Math.min(1, hud.damageBloodAlpha ?? 0));
+  const bossRatio = hud.boss ? Math.max(0, Math.min(1, hud.boss.hp / Math.max(1, hud.boss.maxHp))) : 0;
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
@@ -83,21 +121,52 @@ export const GameHud: React.FC<GameHudProps> = ({ hud, muted, onToggleMute, onTo
         <div aria-hidden="true" className="absolute inset-0" style={{ opacity: blood, background: 'radial-gradient(ellipse at center, transparent 55%, rgba(150,8,18,0.75) 100%)' }} />
       )}
 
-      {/* XP no topo da tela */}
-      <div className="absolute top-0 inset-x-0 h-1.5 bg-black/70">
-        <div className="h-full bg-sky-400 transition-[width] duration-200" style={{ width: `${xp}%` }} />
+      {/* XP fluido rubro no topo da tela */}
+      <div className="absolute top-0 inset-x-0">
+        <CrimsonFluidBar value={xpRatio} variant="xp" height={7} fillSpeed={1.1} />
       </div>
 
-      <div className="absolute top-4 left-3 sm:left-4 w-40 sm:w-60">
-        <div className="relative h-4 rounded-full bg-black/70 border border-white/10 overflow-hidden">
-          <div className="h-full bg-red-600 transition-[width] duration-200" style={{ width: `${hp}%` }} />
-          {hud.shield > 0 && <div className="absolute bottom-0 left-0 h-1 bg-amber-300" style={{ width: `${Math.min(100, (hud.shield / hud.maxHp) * 100)}%` }} />}
-          <span className="absolute inset-0 flex items-center justify-center text-[10px] font-mono-num font-bold text-white hud-text-shadow">{hud.hp} / {hud.maxHp}</span>
+      {/* Bloco vital gótico: Vida fluida + Nível + Fúria + Pacto */}
+      <div className="absolute top-5 left-3 sm:left-4 w-52 sm:w-64 md:w-72 flex flex-col">
+        <CrimsonFluidBar
+          value={hpRatio}
+          shieldValue={shieldRatio}
+          variant="hp"
+          height={28}
+          splashes
+          intense={hpRatio > 0 && hpRatio <= 0.28}
+          fillSpeed={1.35}
+        >
+          <span className="font-mono-num text-[13px] sm:text-[14px] font-bold tracking-wider text-[#f8f3ef] crimson-hp-num">
+            {hud.hp} / {hud.maxHp}
+          </span>
+        </CrimsonFluidBar>
+
+        <div className="mt-2.5 flex items-center gap-2 pl-0.5">
+          <span
+            aria-hidden="true"
+            className="w-[2.5px] h-4 rounded-full bg-gradient-to-b from-[#ff5938] via-[#e1151d] to-[#7c060c] shadow-[0_0_8px_rgba(255,36,28,0.9)]"
+          />
+          <p className="text-[15px] sm:text-base font-bold tracking-wide text-[#f2ece8] hud-text-shadow leading-none">
+            Nível {hud.level}
+          </p>
         </div>
-        <p className="mt-1 text-xs font-bold text-stone-300 hud-text-shadow">Nível {hud.level}</p>
+
+        <div className="mt-2.5">
+          <RageMeter pct={hud.ragePct} active={hud.rageActive} onActivate={onActivateRage} />
+        </div>
+
+        {hud.cursed && (
+          <div className="mt-3 relative inline-flex items-center gap-2 py-1 pl-1 pr-5 rounded-sm crimson-pact-strip">
+            <PactSigil />
+            <p className="text-[12px] sm:text-[13px] italic font-semibold tracking-wide text-[#ff3b2f] crimson-text-glow">
+              Pacto : sem regeneração
+            </p>
+          </div>
+        )}
       </div>
 
-      <div className="absolute top-[88px] sm:top-4 inset-x-0 flex flex-col items-center gap-1.5 px-2">
+      <div className="absolute top-[116px] sm:top-4 inset-x-0 flex flex-col items-center gap-1.5 px-2">
         <p className="font-mono-num text-sm font-bold text-white hud-text-shadow">
           Onda {hud.wave}/{hud.totalWaves} · {formatTimeMMSS(hud.elapsedSeconds)}
         </p>
@@ -105,11 +174,22 @@ export const GameHud: React.FC<GameHudProps> = ({ hud, muted, onToggleMute, onTo
           <p className="text-xs font-bold text-red-400 hud-text-shadow">Chefe em {hud.waveBossCountdownSec}s</p>
         )}
         {hud.boss && (
-          <div className="w-[min(420px,86vw)]">
-            <p className="text-center text-xs font-display font-bold text-red-300 hud-text-shadow mb-1">{hud.boss.name}</p>
-            <div className="h-2.5 rounded-full bg-black/70 border border-red-900 overflow-hidden">
-              <div className="h-full bg-red-500" style={{ width: `${Math.max(0, (hud.boss.hp / Math.max(1, hud.boss.maxHp)) * 100)}%` }} />
-            </div>
+          <div className="w-[min(420px,86vw)] mt-0.5">
+            <p className="text-center text-xs font-display font-bold tracking-wider text-red-200 crimson-text-glow mb-1.5">
+              {hud.boss.name} · NÍVEL {hud.boss.tier}{hud.boss.phase === 2 ? ' · ENFURECIDO' : ''}
+            </p>
+            <CrimsonFluidBar
+              value={bossRatio}
+              variant="boss"
+              height={19}
+              splashes
+              intense={hud.boss.phase === 2}
+              fillSpeed={1.65}
+            >
+              <span className="font-mono-num text-[10px] font-bold tracking-wider text-white/95 crimson-hp-num">
+                {hud.boss.hp} / {hud.boss.maxHp}
+              </span>
+            </CrimsonFluidBar>
           </div>
         )}
         {hud.flyingWarningTimer > 0 && <p className="text-xs font-bold text-red-300 hud-text-shadow">Voadores chegando!</p>}
@@ -167,6 +247,15 @@ export const GameHud: React.FC<GameHudProps> = ({ hud, muted, onToggleMute, onTo
       {/* Poderes e esquiva */}
       <div className="absolute bottom-3 right-3 sm:right-4 flex flex-col items-end gap-2">
         {hud.combo >= 10 && <p className="font-display text-2xl font-extrabold text-red-400 hud-text-shadow">{hud.combo}x</p>}
+        {hud.skill && (
+          <button type="button" tabIndex={-1} aria-label={`Habilidade ${hud.skill.name}, tecla V`}
+            onClick={(e) => { e.currentTarget.blur(); onSkill(); }}
+            className="pointer-events-auto relative overflow-hidden rounded-lg border-2 bg-black/75 px-3 py-2 text-xs font-bold text-white cursor-pointer"
+            style={{ borderColor: hud.skill.remaining > 0 ? '#44363a' : hud.skill.color, boxShadow: hud.skill.remaining > 0 ? undefined : `0 0 14px ${hud.skill.color}` }}>
+            <span className="absolute inset-y-0 left-0 opacity-35" style={{ width: `${100 - (hud.skill.remaining / Math.max(1, hud.skill.cooldown)) * 100}%`, background: hud.skill.color }} />
+            <span className="relative">V · {hud.skill.name}{hud.skill.remaining > 0 ? ` · ${Math.ceil(hud.skill.remaining)}s` : ''}</span>
+          </button>
+        )}
         <div className="flex items-end gap-2">
           {hud.powers.map((p) => {
             const def = getPowerById(p.powerId);

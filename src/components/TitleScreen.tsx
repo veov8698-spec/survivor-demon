@@ -1,15 +1,17 @@
 import React, { useEffect } from 'react';
-import { BIOMES } from '../game/data/biomes';
+import { Anvil, BookOpen, Crown, Flame, Gem, HardHat, Play, RefreshCw, Settings, Skull, Sparkles, Star, Swords, Users, Zap } from 'lucide-react';
 import { DIFFICULTIES } from '../game/data/difficulties';
+import { getHunter } from '../game/data/hunters';
 import { POWERS } from '../game/data/powers';
-import { getSuitById } from '../game/data/suits';
 import { getWeaponById } from '../game/data/weapons';
 import { artUrl } from '../game/spriteAtlas';
-import { BiomeId, DifficultyId, PowerId, SaveData } from '../game/types';
-import { HunterPreviewCanvas } from './SpriteCanvas';
-import { ChestOddsRow, chip, panel, powerArt, weaponArt } from './ui';
+import { DifficultyId, PowerId, SaveData } from '../game/types';
+import { HunterCanvas } from './Hunters';
+import { ChestOddsRow, powerArt, weaponArt } from './ui';
 
 export type MenuModalId =
+  | 'skins'
+  | 'arena'
   | null
   | 'suits'
   | 'arsenal'
@@ -18,7 +20,10 @@ export type MenuModalId =
   | 'upgrades'
   | 'bestiary'
   | 'settings'
-  | 'exit_confirm';
+  | 'exit_confirm'
+  | 'collection'
+  | 'relics'
+  | 'ports';
 
 interface TitleScreenProps {
   save: SaveData;
@@ -27,24 +32,30 @@ interface TitleScreenProps {
   startingPowerId: PowerId;
   onStartGame: () => void;
   onOpenModal: (modal: MenuModalId) => void;
-  onSelectBiome: (id: BiomeId) => void;
   onSelectDifficulty: (id: DifficultyId) => void;
 }
 
-const MENU: Array<[MenuModalId, string]> = [
-  ['suits', 'Trajes'],
-  ['forge', 'Forja'],
-  ['upgrades', 'Melhorias'],
-  ['bestiary', 'Bestiário'],
-  ['settings', 'Ajustes'],
+const MENU: Array<[MenuModalId, string, typeof Skull]> = [
+  ['suits', 'Trajes', HardHat],
+  ['skins', 'Caçadores', Users],
+  ['arena', 'Arena dos Chefes', Swords],
+  ['forge', 'Forja', Anvil],
+  ['upgrades', 'Melhorias', Star],
+  ['relics', 'Relíquias', Gem],
+  ['bestiary', 'Bestiário', BookOpen],
+  ['settings', 'Ajustes', Settings],
 ];
+
+const DIFF_ICON: Record<DifficultyId, typeof Skull> = {
+  easy: Skull, medium: Crown, hard: Zap, hardcore: Flame, ultra: Star, extreme: Sparkles, inferno: Flame, abyss: Skull, apocalypse: Crown,
+};
 
 export const TitleScreen: React.FC<TitleScreenProps> = (props) => {
   const { save, activeModal, onStartGame, onOpenModal } = props;
   const weapon = getWeaponById(props.startingWeaponId);
   const power = POWERS.find((p) => p.id === props.startingPowerId) ?? POWERS[0];
-  const suit = getSuitById(save.selectedSuitId);
-  const difficulty = DIFFICULTIES.find((d) => d.id === save.selectedDifficultyId) ?? DIFFICULTIES[1];
+  const hunter = getHunter(save.selectedSkinId);
+  const difficulty = DIFFICULTIES.find((d) => d.id === save.selectedDifficultyId) ?? DIFFICULTIES[2];
 
   useEffect(() => {
     if (activeModal) return;
@@ -57,46 +68,55 @@ export const TitleScreen: React.FC<TitleScreenProps> = (props) => {
   }, [activeModal, onStartGame]);
 
   const loadout = (label: string, name: string, img: string, square: boolean, modal: MenuModalId) => (
-    <button type="button" onClick={() => onOpenModal(modal)} className={`${panel} flex-1 min-w-0 flex items-center gap-3 p-3 text-left cursor-pointer hover:border-amber-300/60`}>
-      <img src={img} alt="" className={square ? 'h-14 w-14 rounded-lg object-cover' : 'h-14 w-24 object-contain'} />
-      <span className="min-w-0">
-        <span className="block text-xs text-stone-400">{label}</span>
-        <span className="block text-sm font-bold text-white truncate">{name}</span>
-        <span className="block text-xs text-amber-300">trocar</span>
+    <button type="button" onClick={() => onOpenModal(modal)} className="goth goth-btn flex-1 min-w-0 cursor-pointer text-left">
+      <span className="goth-in flex items-center gap-4 px-4 py-2.5">
+        <img src={img} alt="" className={square ? 'h-16 w-16 object-cover' : 'h-16 w-28 object-contain'} />
+        <span className="min-w-0">
+          <span className="block text-xs text-stone-400">{label}</span>
+          <span className="block font-display text-base sm:text-lg font-bold text-[#f3e7dc] leading-tight">{name}</span>
+          <span className="flex items-center gap-1 text-sm text-red-500">Trocar <RefreshCw size={13} /></span>
+        </span>
       </span>
     </button>
   );
 
   return (
     <div className="absolute inset-0 z-20 overflow-y-auto">
-      <div className="fixed inset-0 bg-cover bg-center" style={{ backgroundImage: `url(${artUrl('keyart')})` }} />
-      <div className="fixed inset-0 bg-gradient-to-r from-[#07060a] via-[#07060a]/88 to-[#07060a]/30" />
+      <div className="fixed inset-0 bg-cover" style={{ backgroundImage: `url(${artUrl('keyart_menu')})`, backgroundPosition: '70% center' }} />
+      <div className="fixed inset-0 bg-gradient-to-r from-[#0a0506]/95 via-[#0a0506]/70 to-transparent" />
+      <div className="fixed inset-0 pointer-events-none menu-embers" />
 
-      <div className="relative min-h-full flex flex-col justify-center gap-5 px-5 sm:px-12 py-8 max-w-2xl">
+      <div className="relative min-h-full flex flex-col justify-center gap-3.5 px-4 sm:px-8 py-5 w-full max-w-[780px]">
         <header>
-          <h1 className="font-display text-5xl sm:text-7xl font-extrabold tracking-wide text-white leading-none">HELLFALL</h1>
-          <p className="text-stone-400 mt-2">Sobreviva a 10 ondas de demônios.</p>
+          <h1 className="hell-logo">HELLFALL</h1>
+          <p className="flex items-center gap-2 text-xs sm:text-sm uppercase tracking-wide text-stone-300 mt-1">
+            <span className="h-px w-6 bg-red-700" />Sobreviva a 10 ondas de demônios e 20 chefes colossais.<span className="h-px w-6 bg-red-700" />
+          </p>
         </header>
 
         <section aria-label="Dificuldade">
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-2">
             {DIFFICULTIES.map((d) => {
               const on = d.id === difficulty.id;
+              const Icon = DIFF_ICON[d.id];
               return (
-                <button
-                  key={d.id}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => props.onSelectDifficulty(d.id)}
-                  className={`${chip} !py-1.5 ${on ? 'text-black' : 'border-white/10 text-stone-300 bg-black/40 hover:border-white/40'}`}
-                  style={on ? { background: d.accentColor, borderColor: d.accentColor, color: '#fff' } : undefined}
-                >
-                  {d.name}
-                </button>
+                <span key={d.id} className={on ? 'drop-shadow-[0_0_10px_rgba(239,68,68,0.85)]' : ''}>
+                  <button type="button" aria-pressed={on} onClick={() => props.onSelectDifficulty(d.id)} className={`goth goth-btn cursor-pointer ${on ? 'goth-on' : ''}`}>
+                    <span className={`goth-in flex items-center gap-2 px-3.5 py-2 text-sm font-semibold ${on ? 'text-red-300' : 'text-stone-300'}`}>
+                      <Icon size={17} />{d.name}
+                    </span>
+                  </button>
+                </span>
               );
             })}
           </div>
-          <p className="text-xs text-stone-500 mt-2">Toda partida começa calma e fica mais difícil com o tempo.</p>
+          <p className="text-xs text-stone-400 mt-2 border-l-4 border-red-700 pl-2">
+            {difficulty.tier < 3
+              ? 'Modo de treino. O Mercador das Sombras não aparece aqui.'
+              : difficulty.tier === 3
+                ? 'A partida já começa difícil. O Mercador das Sombras pode surgir do nada.'
+                : 'Sem piedade desde o início. O Mercador das Sombras aparece com mais frequência.'}
+          </p>
         </section>
 
         <div className="flex flex-col sm:flex-row gap-3">
@@ -104,38 +124,45 @@ export const TitleScreen: React.FC<TitleScreenProps> = (props) => {
           {loadout('Poder inicial', power.name, powerArt(power.id), true, 'powers')}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <button type="button" onClick={onStartGame} className="rounded-xl bg-red-700 hover:bg-red-600 text-white font-display font-extrabold text-xl tracking-wider px-12 py-4 cursor-pointer shadow-[0_8px_32px_rgba(185,28,28,0.45)] focus-visible:outline-2 focus-visible:outline-white">
-            JOGAR
+        <div className="flex flex-col sm:flex-row gap-3 items-stretch">
+          <button type="button" onClick={onStartGame} className="play-btn goth goth-btn goth-on sm:w-64 cursor-pointer">
+            <span className="goth-in h-full flex items-center justify-center gap-3 py-4 font-display text-3xl font-extrabold tracking-widest text-[#f6d9c8]">
+              <Play className="fill-red-500 text-red-500" size={28} />JOGAR
+            </span>
           </button>
-          <select
-            aria-label="Cenário"
-            value={save.selectedBiomeId}
-            onChange={(e) => props.onSelectBiome(e.target.value as BiomeId)}
-            className="bg-[#121016] border border-white/15 rounded-xl px-3 py-3 text-sm cursor-pointer"
-          >
-            {BIOMES.map((b) => (
-              <option key={b.id} value={b.id}>{b.name}</option>
-            ))}
-          </select>
-          <div className="w-14 h-16 flex items-center justify-center" title={suit.name}>
-            <HunterPreviewCanvas suit={suit} width={56} height={64} scale={1.35} anim="idle" showWeapon={false} />
-          </div>
+          <button type="button" onClick={() => onOpenModal('skins')} className="goth goth-btn flex-1 cursor-pointer text-left">
+            <span className="goth-in h-full flex items-center gap-3 px-3 py-1" style={{ background: `linear-gradient(90deg, ${hunter.color}30, #120c10 55%)` }}>
+              <HunterCanvas id={hunter.id} weaponId={weapon.id} run size={84} />
+              <span className="min-w-0">
+                <span className="block text-xs text-stone-400">Caçador · {hunter.title}</span>
+                <span className="block font-display text-lg font-bold" style={{ color: hunter.color }}>{hunter.name}</span>
+                <span className="block text-xs text-stone-300">{hunter.skill.name} <span className="text-red-500">· Trocar</span></span>
+              </span>
+            </span>
+          </button>
         </div>
 
-        <section aria-label="Chance dos baús" className={`${panel} p-3 flex flex-col gap-2`}>
-          <span className="text-xs text-stone-400 text-center">Chance de cada relicário no mapa</span>
-          <ChestOddsRow />
+        <section aria-label="Chance dos baús" className="goth mt-1">
+          <div className="goth-in py-3 px-3 flex flex-col gap-2">
+            <span className="text-xs text-stone-300 text-center">Chance de cada relicário no mapa</span>
+            <ChestOddsRow />
+          </div>
         </section>
 
-        <nav className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-          {MENU.map(([id, label]) => (
-            <button key={label} type="button" onClick={() => onOpenModal(id)} className="text-stone-300 hover:text-white underline-offset-4 hover:underline cursor-pointer">
-              {label}
+        <nav className="grid grid-cols-4 sm:grid-cols-8 gap-0.5 bg-[#4a3a3c] p-0.5">
+          {MENU.map(([id, label, Icon]) => (
+            <button key={label} type="button" onClick={() => onOpenModal(id)} className="flex flex-col items-center justify-center gap-1 bg-[#120c10] hover:bg-[#2a1217] px-1 py-2.5 text-[11px] text-stone-300 hover:text-white cursor-pointer text-center leading-tight">
+              <Icon size={22} />{label}
             </button>
           ))}
-          <span className="ml-auto text-xs text-stone-500 font-mono-num">{save.souls} almas · melhor onda {save.bestWave}</span>
         </nav>
+
+        <footer className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-stone-500">
+          <span className="font-mono-num">{save.souls} almas · melhor onda {save.bestWave}</span>
+          <button type="button" onClick={() => onOpenModal('collection')} className="hover:text-amber-300 cursor-pointer">Coleção {save.collection?.length ?? 0}/400</button>
+          <button type="button" onClick={() => onOpenModal('ports')} className="hover:text-sky-300 cursor-pointer">Unity / Godot (C#)</button>
+          <span className="ml-auto text-red-500 font-mono-num">v2.0.0</span>
+        </footer>
       </div>
     </div>
   );

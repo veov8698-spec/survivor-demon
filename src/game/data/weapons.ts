@@ -77,5 +77,48 @@ export const WEAPONS: WeaponDefinition[] = [
 ];
 
 export function getWeaponById(id: string): WeaponDefinition {
-  return WEAPONS.find((w) => w.id === id) ?? WEAPONS[0];
+  return WEAPONS.find((w) => w.id === id) ?? BOSS_WEAPONS.find((w) => w.id === id) ?? DARK_WEAPONS.find((w) => w.id === id) ?? WEAPONS[0];
 }
+
+// ---------------- Armas exclusivas dos chefes (só caem quando o chefe morre) ----------------
+type BossRow = Omit<Row, 'id' | 'rarity' | 'desc' | 'tag' | 'final' | 'finalDesc' | 'mag' | 'reload'> & { boss: string; desc: string };
+const B = (r: BossRow): WeaponDefinition =>
+  W({ reload: 1, mag: 60, ...r, id: `boss_${r.boss}`, rarity: 'LENDÁRIO', tag: 'Arma de Chefe', final: `${r.name} Desperta`, finalDesc: 'Poder total do chefe.' });
+
+export const BOSS_WEAPONS: WeaponDefinition[] = [
+  B({ boss: 'colosso_costelas', name: 'Canhão Ossário', mech: 'pressure_cannon', sil: 'heavy', desc: 'Dispara costelas em leque que esmagam tudo.', dmg: 95, rate: 1.3, speed: 700, count: 3, spread: 18, pierce: 6, range: 620, area: 70, knock: 360, c1: '#f5c98a', c2: '#fff7ed', snd: 'cannon' }),
+  B({ boss: 'aranha_abissal', name: 'Tecelã da Viúva', mech: 'arcane', sil: 'launcher', desc: 'Agulhas envenenadas que prendem na teia.', dmg: 30, rate: 7, speed: 880, count: 3, spread: 16, pierce: 4, range: 600, c1: '#c084fc', c2: '#f5f3ff', snd: 'needle', fx: { shape: 'needle', poison: 2, freeze: 0.5 } }),
+  B({ boss: 'carrasco_sem_rosto', name: 'Cutelo do Carrasco', mech: 'saw_launcher', sil: 'heavy', desc: 'Cutelos que voltam e executam os fracos.', dmg: 110, rate: 1.8, speed: 640, count: 2, spread: 20, pierce: 12, range: 480, c1: '#a78bfa', c2: '#e5e7eb', snd: 'saw', fx: { shape: 'blade', boomerang: true, execute: 0.25 } }),
+  B({ boss: 'devorador_carne', name: 'Bocarra Faminta', mech: 'shotgun', sil: 'shotgun', desc: 'Leque de dentes que drena vida.', dmg: 34, rate: 1.7, speed: 780, count: 11, spread: 46, pierce: 3, range: 420, knock: 160, steal: 0.05, c1: '#fb7185', c2: '#bef264', snd: 'shotgun_fire' }),
+  B({ boss: 'anjo_deformado', name: 'Arco da Asa Partida', mech: 'arcane', sil: 'rifle', desc: 'Flechas sagradas teleguiadas.', dmg: 62, rate: 3.2, speed: 760, count: 3, spread: 30, pierce: 4, range: 700, c1: '#e9d5ff', c2: '#fef08a', snd: 'holy', fx: { shape: 'arrow', homing: 4 } }),
+  B({ boss: 'rei_espinhos', name: 'Cetro de Espinhos', mech: 'arcane', sil: 'launcher', desc: 'Sementes que se partem em espinhos.', dmg: 70, rate: 2.4, speed: 620, count: 2, spread: 14, pierce: 3, range: 560, area: 55, c1: '#4ade80', c2: '#166534', snd: 'thunk', fx: { shape: 'cross', split: 4, poison: 1 } }),
+  B({ boss: 'gigante_sem_pele', name: 'Metralha Visceral', mech: 'minigun', sil: 'heavy', desc: 'Canos de músculo que nunca param.', dmg: 32, rate: 14, speed: 1000, spread: 9, pierce: 3, range: 640, crit: 0.18, c1: '#ef4444', c2: '#fecaca', snd: 'minigun' }),
+  B({ boss: 'parasita', name: 'Pistola Simbionte', mech: 'arcane', sil: 'organic', desc: 'Larvas que perseguem e envenenam.', dmg: 34, rate: 6, speed: 520, count: 3, spread: 70, pierce: 2, range: 720, c1: '#a3e635', c2: '#fde68a', snd: 'swarm', fx: { shape: 'bee', homing: 7, poison: 1.6 } }),
+  B({ boss: 'observador', name: 'Olhar do Vigia', mech: 'laser_prism', sil: 'rifle', desc: 'Raios oculares que travam em vários alvos.', dmg: 36, rate: 9, speed: 900, range: 560, crit: 0.15, c1: '#f472b6', c2: '#a855f7', snd: 'laser' }),
+  B({ boss: 'deus_ruina', name: 'Meteoro da Ruína', mech: 'apocalypse', sil: 'launcher', desc: 'Rochas apocalípticas que explodem em cratera.', dmg: 230, rate: 0.9, speed: 560, count: 2, spread: 16, pierce: 2, range: 640, area: 140, knock: 380, c1: '#ff3d3d', c2: '#fb923c', snd: 'apocalypse' }),
+  B({ boss: 'gulgoth_obeso', name: 'Morteiro de Bile', mech: 'acid', sil: 'launcher', desc: 'Bombas de bile corrosiva.', dmg: 90, rate: 1.8, speed: 500, count: 3, spread: 30, range: 500, area: 100, c1: '#84cc16', c2: '#facc15', snd: 'mortar', fx: { shape: 'shell', lob: true, poison: 3 } }),
+  B({ boss: 'azazel_serafim', name: 'Lança Seráfica', mech: 'arcane', sil: 'rifle', desc: 'Lanças de luz que atravessam a horda inteira.', dmg: 170, rate: 1.6, speed: 1300, pierce: 40, range: 900, crit: 0.25, c1: '#fde047', c2: '#ffffff', snd: 'holy', fx: { shape: 'sniper', execute: 0.15 } }),
+  B({ boss: 'malakor_dragao', name: 'Mandíbulas de Malakor', mech: 'fire_cannon', sil: 'heavy', desc: 'Duas cabeças cospem fogo pestilento.', dmg: 72, rate: 2.6, speed: 640, count: 2, spread: 24, pierce: 4, range: 540, area: 62, c1: '#bef264', c2: '#f59e0b', snd: 'flame_heavy', fx: { shape: 'orb', burn: 2 } }),
+  B({ boss: 'karnex_colosso', name: 'Serra-Pistão de Karnex', mech: 'saw_launcher', sil: 'heavy', desc: 'Serras a vapor que ricocheteiam.', dmg: 66, rate: 3.4, speed: 780, count: 2, spread: 22, pierce: 8, range: 620, c1: '#fb923c', c2: '#e5e7eb', snd: 'saw', fx: { shape: 'saw', bounce: 6 } }),
+  B({ boss: 'vexora_matriarca', name: 'Ninho da Matriarca', mech: 'arcane', sil: 'organic', desc: 'Enxame incubado na sua mão.', dmg: 27, rate: 5, speed: 460, count: 6, spread: 120, range: 760, steal: 0.02, c1: '#fbbf24', c2: '#65a30d', snd: 'swarm', fx: { shape: 'bee', homing: 8, poison: 1 } }),
+  B({ boss: 'morvath_ceifador', name: 'Foice-Fuzil de Morvath', mech: 'arcane', sil: 'rifle', desc: 'Ondas ceifadoras gigantes.', dmg: 125, rate: 1.7, speed: 680, pierce: 30, range: 620, knock: 120, c1: '#2dd4bf', c2: '#c4b5fd', snd: 'whoosh', fx: { shape: 'wave', execute: 0.2 } }),
+  B({ boss: 'ignis_rex_dragao', name: 'Fornalha de Ignis-Rex', mech: 'flamethrower', sil: 'heavy', desc: 'Rio de magma que derrete tudo.', dmg: 22, rate: 13, speed: 560, count: 3, spread: 30, pierce: 10, range: 420, area: 34, knock: 25, c1: '#ff6a00', c2: '#fef08a', snd: 'flame', fx: { burn: 3 } }),
+  B({ boss: 'belial_gula_eterna', name: 'Língua de Belial', mech: 'heart_cannon', sil: 'organic', desc: 'Esferas vorazes que explodem e curam.', dmg: 120, rate: 1.5, speed: 460, count: 2, spread: 18, pierce: 6, range: 560, area: 90, steal: 0.06, c1: '#c026d3', c2: '#f9a8d4', snd: 'void', fx: { shape: 'orb', aura: 90 } }),
+  B({ boss: 'nyxaroth_cosmico', name: 'Trilho do Vazio', mech: 'gravity', sil: 'rifle', desc: 'Singularidades que puxam e colapsam.', dmg: 165, rate: 1.4, speed: 520, count: 2, spread: 26, pierce: 8, range: 700, area: 130, c1: '#818cf8', c2: '#e879f9', snd: 'void', fx: { shape: 'orb', aura: 120, slow: 2 } }),
+  B({ boss: 'draconis_abyssalis', name: 'Canhão do Imperador', mech: 'celestial_annihilator', sil: 'heavy', desc: 'A arma suprema do abismo.', dmg: 260, rate: 1.7, speed: 900, count: 3, spread: 20, pierce: 20, range: 820, area: 120, crit: 0.25, c1: '#a855f7', c2: '#f0abfc', snd: 'apocalypse', fx: { shape: 'crystal', split: 3 } }),
+];
+
+export const isBossWeapon = (id: string) => id.startsWith('boss_');
+
+/** Armas obscuras: só o Mercador das Sombras as possui. A ordem segue a arte dw_0 … dw_5. */
+const D = (r: Omit<Row, 'mech' | 'rarity' | 'tag' | 'final' | 'finalDesc' | 'reload' | 'mag'> & { reload?: number; mag?: number }): WeaponDefinition =>
+  W({ reload: 1, mag: 40, ...r, mech: 'arcane', rarity: 'LENDÁRIO', tag: 'Obscura', final: `${r.name} Liberta`, finalDesc: 'A maldição desperta por completo.' });
+
+export const DARK_WEAPONS: WeaponDefinition[] = [
+  D({ id: 'dark_0', name: 'Lamento Ósseo', sil: 'rifle', desc: 'Caveiras que gritam, perseguem e atravessam.', dmg: 62, rate: 3.2, speed: 640, pierce: 3, range: 640, crit: 0.2, c1: '#a855f7', c2: '#f3e8ff', fx: { shape: 'orb', homing: 3.5 }, snd: 'void' }),
+  D({ id: 'dark_1', name: 'Olho do Carrasco', sil: 'shotgun', desc: 'Leque brutal que executa os feridos.', dmg: 34, rate: 1.6, speed: 860, count: 9, spread: 36, pierce: 3, range: 440, knock: 200, c1: '#ef4444', c2: '#fecaca', fx: { shape: 'needle', execute: 0.2 }, snd: 'shotgun_fire' }),
+  D({ id: 'dark_2', name: 'Alma Enjaulada', sil: 'heavy', desc: 'Fogo verde que explode e contamina.', dmg: 135, rate: 1.1, speed: 520, pierce: 2, range: 560, area: 105, c1: '#4ade80', c2: '#ecfccb', fx: { shape: 'orb', poison: 0.45 }, snd: 'plasma' }),
+  D({ id: 'dark_3', name: 'Presságio do Corvo', sil: 'rifle', desc: 'Virotes que atravessam fileiras e ricocheteiam.', dmg: 105, rate: 1.9, speed: 1200, pierce: 8, range: 780, crit: 0.3, c1: '#94a3b8', c2: '#f8fafc', fx: { shape: 'arrow', bounce: 3 }, snd: 'sniper' }),
+  D({ id: 'dark_4', name: 'Coroa de Espinhos', sil: 'pistol', desc: 'Tiros gêmeos que bebem sangue.', dmg: 56, rate: 4, speed: 980, count: 2, spread: 8, pierce: 2, range: 580, crit: 0.25, steal: 0.03, c1: '#dc2626', c2: '#fda4af', fx: { shape: 'cross' }, snd: 'blood' }),
+  D({ id: 'dark_5', name: 'Fenda do Vazio', sil: 'launcher', desc: 'Cristais do vazio que se partem e congelam.', dmg: 92, rate: 1.4, speed: 620, pierce: 3, range: 600, area: 80, c1: '#22d3ee', c2: '#cffafe', fx: { shape: 'crystal', split: 5, freeze: 0.8 }, snd: 'crystal' }),
+];

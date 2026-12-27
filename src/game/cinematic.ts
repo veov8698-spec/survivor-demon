@@ -90,6 +90,10 @@ export class CinematicFX {
     }
   }
 
+  clearAnnounce() {
+    this.banner = null;
+  }
+
   announce(title: string, sub = '', color = '#ef4444') {
     this.banner = { title, sub, t: 0, color };
   }

@@ -69,6 +69,24 @@ export const RECIPES: Record<string, Recipe> = {
   crystal: { dur: 0.45, room: 0.45, vol: 0.28, layers: [bell(0.4, 1760, 0.07), bell(0.3, 2640, 0.05, 0.03), n(0.5, 0.025, 10000, 5000, { hp: 3500 }), s(0.45, 0.03, 260, 110)] },
   clock: { dur: 0.6, room: 0.5, vol: 0.34, layers: [click(1), bell(0.35, 990, 0.09), click(0.7, 0.11), s(0.5, 0.15, 330, 82)] },
 
+  // ---------- Chefes e combate orgânico ----------
+  titan_roar: { dur: 1.5, drive: 3.4, room: 0.55, vol: 0.55, layers: [w(0.6, 0.5, 110, 55, { atk: 0.1, fm: [0.31, 4] }), w(0.4, 0.45, 74, 40, { atk: 0.14 }), n(0.6, 0.4, 1400, 250, { atk: 0.12 })] },
+  colossal_roar: { dur: 2.4, drive: 3.8, room: 0.7, vol: 0.65, layers: [w(0.7, 0.9, 58, 31, { atk: 0.25, fm: [0.23, 3] }), s(1, 0.9, 42, 26, { atk: 0.2 }), n(0.5, 0.8, 700, 140, { atk: 0.3 })] },
+  screech: { dur: 1.1, drive: 3, room: 0.6, vol: 0.4, layers: [w(0.4, 0.35, 1100, 420, { atk: 0.06, fm: [1.41, 5] }), n(0.6, 0.3, 7000, 2000, { hp: 1500, atk: 0.05 })] },
+  death_roar: { dur: 2.6, drive: 3, room: 0.7, vol: 0.65, layers: [w(0.7, 1, 130, 28, { atk: 0.05, fm: [0.29, 4] }), n(0.7, 0.6, 1800, 90), s(1.2, 0.5, 60, 22, { at: 0.9 })] },
+  titan_grunt: { dur: 0.45, drive: 2.6, room: 0.3, vol: 0.34, layers: [w(0.6, 0.12, 140, 70, { atk: 0.03, fm: [0.4, 3] }), n(0.3, 0.1, 900, 300)] },
+  titan_charge: { dur: 0.9, drive: 1.6, room: 0.4, vol: 0.34, layers: [s(0.7, 0.5, 90, 480, { atk: 0.4, fm: [2.01, 2] }), n(0.3, 0.5, 600, 5000, { atk: 0.5 })] },
+  titan_shot: { dur: 0.6, drive: 2.4, room: 0.3, vol: 0.34, layers: [s(1, 0.1, 340, 60, { fm: [1.5, 3] }), n(0.6, 0.08, 5000, 600)] },
+  titan_blink: { dur: 0.7, room: 0.5, vol: 0.34, layers: [s(0.6, 0.15, 1400, 90, { fm: [2.7, 4] }), n(0.4, 0.2, 8000, 600, { hp: 500 })] },
+  heavy_hit: { dur: 0.7, drive: 2.8, room: 0.35, vol: 0.55, layers: [click(0.8), s(1.4, 0.12, 82, 28), n(1, 0.08, 2000, 120)] },
+  flesh_hit: { dur: 0.22, drive: 2, room: 0.12, vol: 0.28, layers: [n(1, 0.04, 1500, 220), s(0.8, 0.04, 140, 55), n(0.4, 0.05, 600, 1800, { at: 0.03 })] },
+  armor_hit: { dur: 0.28, room: 0.3, vol: 0.24, layers: [click(1), bell(0.45, 1180, 0.05), bell(0.3, 1730, 0.035), n(0.3, 0.02, 9000, 5000, { hp: 3000 })] },
+  bone_break: { dur: 0.45, drive: 2.6, room: 0.2, vol: 0.4, layers: [click(1.2), click(1, 0.05), click(0.8, 0.09), n(0.8, 0.03, 3800, 900), n(0.6, 0.05, 2200, 500, { at: 0.07 }), s(0.6, 0.05, 160, 60)] },
+  bite: { dur: 0.35, drive: 2.4, room: 0.1, vol: 0.4, layers: [n(1, 0.05, 900, 2600, { atk: 0.03 }), click(1.2, 0.09), s(0.8, 0.04, 200, 60, { at: 0.09 }), n(0.7, 0.06, 1400, 200, { at: 0.1 })] },
+  rumble: { dur: 2, drive: 2, room: 0.5, vol: 0.5, layers: [n(1, 0.9, 190, 70, { atk: 0.5 }), s(0.8, 0.8, 38, 30, { atk: 0.4 })] },
+  heartbeat: { dur: 0.8, drive: 2, room: 0.3, vol: 0.55, layers: [s(1.3, 0.08, 70, 35), s(1, 0.09, 62, 30, { at: 0.22 })] },
+  relic: { dur: 2, room: 0.75, vol: 0.4, layers: [s(1, 0.2, 80, 40), bell(0.35, 392, 0.45, 0.1), bell(0.35, 466, 0.45, 0.25), bell(0.35, 622, 0.5, 0.4), n(0.3, 0.6, 400, 6000, { atk: 0.6 })] },
+
   // ---------- Jogo ----------
   reload: { dur: 0.3, room: 0.15, vol: 0.3, layers: [click(0.8), bell(0.25, 430, 0.02), click(1, 0.14), s(0.5, 0.025, 220, 110, { at: 0.14 }), bell(0.2, 700, 0.025, 0.15)] },
   hit: { dur: 0.12, drive: 1.6, vol: 0.16, layers: [n(1, 0.018, 2600, 500), s(0.7, 0.022, 170, 70)] },

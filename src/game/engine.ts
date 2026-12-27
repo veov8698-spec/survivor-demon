@@ -1,4 +1,10 @@
 import { drawArcaneShot } from './fx/arcaneShots';
+import { Arena, TitanSystem } from './titans/system';
+import { TitanBrain } from './titans/brain';
+import { getTitan, TitanDef, TIERS } from './titans/defs';
+import { Encounter } from './titans/director';
+import { rarityForTier, relicById, relicForBoss, scaledStats, WeaponOffer } from './titans/relics';
+import { COL_COLORS, COL_SETS, COLLECTION, collectionBonus, relicIcon, rollRelic } from './data/collection';
 import {
   BOSS_CHEST_ODDS,
   CHEST_INFO,
@@ -16,7 +22,6 @@ import { GoreSystem } from './gore';
 import { CinematicFX, Light } from './cinematic';
 import { soundEngine } from './audio';
 import {
-  BossAttackKind,
   getBossForWave,
   WAVE_BOSS_TRIGGER_SEC,
   WaveBossDefinition,
@@ -45,6 +50,7 @@ import {
   calculateDamage,
   calculatePlayerDamageTaken,
   clampCameraZoom,
+  computeBossDifficultyScaling,
   computeLowHpDesaturation,
   computePlayerBaseStats,
   computeThreatIndicators,
@@ -93,6 +99,9 @@ import {
 } from './types';
 import { renderCinematicLaserBeam, renderCinematicSpearProjectile, VfxStudioEngine } from './vfxStudio';
 import { ProceduralWorld, WaterPuddle, WorldChunk, WorldProp } from './worldGen';
+import { getHunter, Hunter } from './data/hunters';
+import { ProfaneRelic, PROFANE_RELICS, rollProfane } from './data/profaneRelics';
+import { drawMerchant, MERCHANT_LIFE, MERCHANT_REACH, merchantDelay, MerchantActor, merchantOffers } from './merchant';
 
 const FIRST_CHEST_SEC = 45;
 const CHEST_INTERVAL_SEC = 70;
@@ -135,7 +144,8 @@ interface EnemyActor extends SpatialEntity {
   bossDef?: WaveBossDefinition;
   bossOrbAngle: number;
   bossAttackIndex: number;
-  bossActiveAttack?: BossAttackKind;
+  titan?: TitanBrain;
+  roaming?: boolean;
 }
 
 interface DynamicMapChest {
@@ -298,6 +308,9 @@ export interface EngineCallbacks {
   onCreatureDiscovered: (creatureId: number) => void;
   onRunFinished: (summary: RunSummary) => void;
   onZoomChanged?: (zoom: number) => void;
+  onBossWeapon?: (weaponId: string) => void;
+  onRelicCollected?: (id: number) => void;
+  onProfaneRelic?: (id: number, duplicate: boolean) => void;
 }
 
 const EMBER_BY_BIOME: Record<string, string> = {
@@ -363,6 +376,7 @@ export class HellfallEngine {
   private bossCutsceneTimer = 0;
   private bossCutsceneDuration = 3.0;
   private bossCutsceneSlamDone = false;
+  private bossCutsceneRoared = false;
   private bossCutsceneBossId: number | null = null;
   private bossCutsceneInfo: BossCutsceneInfo | null = null;
 
@@ -473,6 +487,31 @@ export class HellfallEngine {
   private gore = new GoreSystem((x, y, r, draw) => this.world.stamp(x, y, r, draw));
   private cine = new CinematicFX();
   private slowmoTimer = 0;
+  private titans = new TitanSystem(this.createArena());
+  private weaponDrops: { x: number; y: number; bossId: string; tier: number; t: number }[] = [];
+  private gems: { x: number; y: number; vx: number; vy: number; id: number; t: number }[] = [];
+  private gemImages = new Map<number, HTMLImageElement>();
+  private ownedRelics = new Set<number>();
+  private weaponOffer: WeaponOffer | null = null;
+  // caçador, habilidade, mercador e relíquias profanas
+  private hunter: Hunter = getHunter();
+  private skillCd = 0;
+  private skillCdMax = 1;
+  private skillHaste = 0;
+  private critBuff = 0;
+  private overdrive: { time: number; mult: number } | null = null;
+  private cursed = false;
+  private hpCeil = 0;
+  private sinceHurt = 0;
+  private merchant: MerchantActor | null = null;
+  private merchantTimer = Infinity;
+  private merchantSpawned = false;
+  private merchantStock: string[] = [];
+  private merchantIntro = 0;
+  private profane = new Set<number>();
+  private groundRelics: { x: number; y: number; id: number; t: number }[] = [];
+  private mapRelicTimer = 25;
+  /** treino na Arena: relíquias não contam para o bônus permanente */
   private rage = 0;
   private rageTimer = 0;
   private echoes: { timer: number; power: EquippedPowerState }[] = [];
@@ -521,6 +560,7 @@ export class HellfallEngine {
 
   public updateSave(save: SaveData) {
     this.save = save;
+    this.gore.level = save.settings.goreLevel ?? 2;
     soundEngine.updateSettings(save.settings);
     const nextZoom = clampCameraZoom(save.settings.cameraZoom ?? 1);
     if (Math.abs(nextZoom - this.userZoom) > 0.001) {
@@ -584,6 +624,7 @@ export class HellfallEngine {
         this.phase === 'paused' ||
         this.phase === 'levelup' ||
         this.phase === 'chest_reward' ||
+        this.phase === 'boss_weapon' ||
         this.phase === 'gameover' ||
         this.phase === 'victory';
 
@@ -681,6 +722,30 @@ export class HellfallEngine {
       stepDustAccum: 0,
     };
 
+    this.hunter = getHunter(this.save.selectedSkinId);
+    const hu = this.hunter;
+    this.player.maxHp += hu.hp;
+    this.player.hp = this.player.maxHp;
+    this.player.moveSpeed = Math.round(this.player.moveSpeed * hu.speed);
+    this.player.damageMult *= hu.damage;
+    this.player.armor += hu.armor;
+    this.player.critChance += hu.crit;
+    this.skillCd = 2;
+    this.skillCdMax = hu.skill.cooldown;
+    this.skillHaste = 0;
+    this.critBuff = 0;
+    this.overdrive = null;
+    this.cursed = false;
+    this.hpCeil = this.player.hp;
+    this.sinceHurt = 0;
+    this.merchant = null;
+    this.merchantTimer = merchantDelay(this.difficulty.tier, true);
+    this.merchantSpawned = false;
+    this.merchantStock = [];
+    this.profane.clear();
+    this.groundRelics = [];
+    this.mapRelicTimer = 25;
+
     // Starting weapon (defaults to iconic Steampunk shotgun, or user-selected starter such as Laser / Flamethrower)
     const startWeapon = getWeaponById(startingWeaponId || 'espingarda_infernal');
     this.weapons = [
@@ -743,6 +808,17 @@ export class HellfallEngine {
     this.decals.clear();
     this.gore.reset((x, y, r, draw) => this.world.stamp(x, y, r, draw));
     this.cine.reset();
+    this.titans.reset();
+    this.weaponDrops = [];
+    this.gems = [];
+    this.weaponOffer = null;
+    this.ownedRelics = new Set(this.save.collection ?? []);
+    this.gore.level = this.save.settings.goreLevel ?? 2;
+    this.bossCutsceneDuration = 3.6;
+    const legacy = collectionBonus(this.save.collection);
+    this.player.damageMult *= 1 + legacy.damage;
+    this.player.maxHp += legacy.hp;
+    this.player.hp = this.player.maxHp;
     this.slowmoTimer = 0;
     this.rage = 0;
     this.rageTimer = 0;
@@ -804,8 +880,9 @@ export class HellfallEngine {
   public skipBossCutscene() {
     if (this.phase !== 'boss_cutscene') return;
     const boss = this.enemies.find((e) => e.id === this.bossCutsceneBossId);
-    if (boss && boss.bossDef) {
-      boss.altitude = boss.bossDef.isFlying ? 46 : 0;
+    if (boss?.titan) {
+      boss.altitude = boss.titan.def.flying ? 46 : 0;
+      boss.titan.finishIntro();
     }
     this.bossCutsceneInfo = null;
     this.bossCutsceneBossId = null;
@@ -822,7 +899,287 @@ export class HellfallEngine {
     }
     this.bossSpawnedThisWave = true;
     this.waveTimer = WAVE_BOSS_TRIGGER_SEC;
-    this.spawnBossForWave(this.wave);
+    this.titans.beginOmen(this.progress(), false);
+  }
+
+  /** Arena de testes: invoca um chefe específico no nível escolhido. */
+  public spawnTitanNow(bossId: string, tier: 1 | 2 | 3 | 4) {
+    this.calmTimer = 0;
+    this.bossSpawnedThisWave = true;
+    this.waveTimer = 0;
+    // a arena concede armas e vida condizentes com o nível escolhido
+    this.wave = Math.max(this.wave, [1, 3, 5, 7][tier - 1], getTitan(bossId).minWave);
+    for (const w of this.weapons) w.level = Math.min(5, 1 + tier);
+    this.player.damageMult *= 1 + (tier - 1) * 0.35;
+    this.player.maxHp += this.wave * 18;
+    this.player.hp = this.player.maxHp;
+    this.bossSpawnedThisWave = false;
+    // encontro de arena: não encerra a campanha nem avança a onda
+    this.spawnTitan({ def: getTitan(bossId), tier, redEvent: false }, true);
+  }
+
+  // ---------- armas de chefe e relíquias colecionáveis ----------
+
+  private dropBossLoot(x: number, y: number, bossId: string, tier: number) {
+    this.weaponDrops.push({ x, y: y + 20, bossId, tier, t: 0 });
+    const set = COL_SETS.find((c) => c.boss === bossId)?.id;
+    for (let i = 0; i < 4 + tier; i++) this.spawnGem(x, y, rollRelic(this.ownedRelics, set));
+  }
+
+  private spawnGem(x: number, y: number, id: number = rollRelic(this.ownedRelics)) {
+    if (this.gems.length > 80) return;
+    const a = Math.random() * Math.PI * 2;
+    const v = 60 + Math.random() * 180;
+    this.gems.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v * 0.66, id, t: 0 });
+  }
+
+  private updateLoot(dt: number) {
+    const p = this.player;
+    for (let i = this.gems.length - 1; i >= 0; i--) {
+      const g = this.gems[i];
+      g.t += dt;
+      const d = Math.hypot(p.x - g.x, p.y - g.y) || 1;
+      if (g.t > 0.5 && d < p.pickupRadius) {
+        g.vx = ((p.x - g.x) / d) * 520;
+        g.vy = ((p.y - g.y) / d) * 520;
+      } else {
+        g.vx *= Math.pow(0.02, dt);
+        g.vy *= Math.pow(0.02, dt);
+      }
+      g.x += g.vx * dt;
+      g.y += g.vy * dt;
+      if (g.t > 0.5 && d < 30) {
+        this.gems.splice(i, 1);
+        if (!this.ownedRelics.has(g.id)) {
+          this.ownedRelics.add(g.id);
+          this.callbacks.onRelicCollected?.(g.id);
+          if (COLLECTION[g.id].rarity === 'LENDÁRIA') this.cine.flash(p.x, p.y, 260, '#ffd27a', 0.6);
+        } else this.soulsCollected += 3;
+        soundEngine.playXpPickup(false);
+      }
+    }
+    for (let i = 0; i < this.weaponDrops.length; i++) {
+      const w = this.weaponDrops[i];
+      w.t += dt;
+      const d = Math.hypot(p.x - w.x, p.y - w.y) || 1;
+      // depois de alguns segundos a arma voa até o caçador
+      if (w.t > 7) {
+        const step = Math.min(d, 420 * dt);
+        w.x += ((p.x - w.x) / d) * step;
+        w.y += ((p.y - w.y) / d) * step;
+      }
+      if (w.t > 1.2 && d < 46) {
+        this.weaponDrops.splice(i, 1);
+        this.takeBossWeapon({ weaponId: `boss_${w.bossId}`, level: Math.min(5, w.tier + 1), bossId: w.bossId });
+        return;
+      }
+    }
+  }
+
+  private equipped(weaponId: string, level: number) {
+    const def = getWeaponById(weaponId);
+    return { weaponId, level, ammo: def.magazineSize, maxAmmo: def.magazineSize, reloading: false, reloadProgress: 0, cooldown: 0 };
+  }
+
+  private takeBossWeapon(offer: WeaponOffer) {
+    this.callbacks.onBossWeapon?.(offer.weaponId);
+    const have = this.weapons.findIndex((w) => w.weaponId === offer.weaponId);
+    if (have >= 0) {
+      this.weapons[have].level = Math.min(5, Math.max(this.weapons[have].level + 1, offer.level));
+      this.activeWeaponIndex = have;
+      this.announceWeapon(offer);
+    } else if (this.weapons.length < MAX_WEAPONS) {
+      this.weapons.push(this.equipped(offer.weaponId, offer.level));
+      this.activeWeaponIndex = this.weapons.length - 1;
+      this.syncBossPassives();
+      this.announceWeapon(offer);
+    } else {
+      this.weaponOffer = offer;
+      this.phase = 'boss_weapon';
+      this.keys.clear();
+      this.mouseDown = false;
+      document.body.dataset.state = 'boss_weapon';
+      soundEngine.play3('relic');
+    }
+    this.emitHud(true);
+  }
+
+  /** slot = índice da arma a substituir; null recusa a arma nova. */
+  public resolveWeapon(slot: number | null) {
+    const offer = this.weaponOffer;
+    if (this.phase !== 'boss_weapon' || !offer) return;
+    this.weaponOffer = null;
+    this.phase = 'playing';
+    document.body.dataset.state = 'playing';
+    if (slot !== null && this.weapons[slot]) {
+      this.weapons[slot] = this.equipped(offer.weaponId, offer.level);
+      this.activeWeaponIndex = slot;
+      this.syncBossPassives();
+      this.announceWeapon(offer);
+    } else this.soulsCollected += 60;
+    this.emitHud(true);
+  }
+
+  private announceWeapon(offer: WeaponOffer) {
+    this.cine.announce('ARMA DO CHEFE', getWeaponById(offer.weaponId).name, '#fbbf24');
+    this.cine.flash(this.player.x, this.player.y, 520, '#ffd27a', 1.1);
+    this.titans.impact(this.player.x, this.player.y, 150, 0, '#fbbf24');
+  }
+
+  /** Mantém o poder passivo de cada arma de chefe equipada (e remove o das trocadas). */
+  private syncBossPassives() {
+    const want = this.weapons.filter((w) => w.weaponId.startsWith('boss_')).map((w) => relicForBoss(w.weaponId.slice(5)).id);
+    const apply = (id: string, potency: number, sign: number) => {
+      for (const [stat, value] of Object.entries(scaledStats(relicById(id), potency)) as [keyof ReturnType<typeof scaledStats> & string, number][]) {
+        this.player[stat] += value * sign;
+        if (stat === 'maxHp') this.player.hp = sign > 0 ? this.player.hp + value : Math.min(this.player.hp, this.player.maxHp);
+      }
+    };
+    for (const held of [...this.titans.relics]) {
+      if (want.includes(held.id)) continue;
+      apply(held.id, held.potency, -1);
+      this.titans.removeRelic(held.id);
+    }
+    for (const id of want) {
+      if (this.titans.relics.some((r) => r.id === id)) continue;
+      this.titans.addRelic(id, rarityForTier(1), true, 1);
+      apply(id, 1, 1);
+    }
+  }
+
+  private drawLoot(ctx: CanvasRenderingContext2D) {
+    const time = this.elapsedSeconds;
+    for (const g of this.groundRelics) {
+      const r = PROFANE_RELICS[g.id];
+      const art = getArt(`pr_${g.id}`);
+      const bob = Math.sin(time * 3 + g.id) * 4;
+      const beam = ctx.createLinearGradient(0, g.y - 170, 0, g.y);
+      beam.addColorStop(0, 'rgba(0,0,0,0)');
+      beam.addColorStop(1, r.color);
+      ctx.globalAlpha = 0.45;
+      ctx.fillStyle = beam;
+      ctx.fillRect(g.x - 9, g.y - 170, 18, 170);
+      ctx.fillStyle = r.color;
+      ctx.beginPath();
+      ctx.ellipse(g.x, g.y, 22 + Math.sin(time * 5) * 3, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      if (art) ctx.drawImage(art, g.x - 18, g.y - 40 + bob, 36, 36);
+    }
+    for (const g of this.gems) {
+      let img = this.gemImages.get(g.id);
+      if (!img) {
+        img = new Image();
+        img.src = relicIcon(g.id);
+        this.gemImages.set(g.id, img);
+      }
+      const color = COL_COLORS[COLLECTION[g.id].rarity];
+      const bob = Math.sin(time * 4 + g.id) * 4;
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.28;
+      ctx.beginPath();
+      ctx.ellipse(g.x, g.y + 4, 16, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      if (img.complete) ctx.drawImage(img, g.x - 13, g.y - 26 + bob, 26, 26);
+    }
+    for (const w of this.weaponDrops) {
+      const art = getArt(`bw_${w.bossId}`);
+      const fall = Math.max(0, 1 - w.t / 0.9);
+      const y = w.y - 30 - fall * 420 + Math.sin(time * 3) * 5;
+      const beam = ctx.createLinearGradient(0, w.y - 420, 0, w.y);
+      beam.addColorStop(0, 'rgba(251,191,36,0)');
+      beam.addColorStop(1, 'rgba(251,191,36,0.55)');
+      ctx.fillStyle = beam;
+      ctx.fillRect(w.x - 26, w.y - 420, 52, 420);
+      ctx.fillStyle = 'rgba(251,191,36,0.35)';
+      ctx.beginPath();
+      ctx.ellipse(w.x, w.y, 52 + Math.sin(time * 5) * 6, 22, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (art) {
+        const k = 96 / art.width;
+        ctx.drawImage(art, w.x - 48, y - (art.height * k) / 2, 96, art.height * k);
+      }
+      ctx.font = 'bold 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fde68a';
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 3;
+      const label = getWeaponById(`boss_${w.bossId}`).name.toUpperCase();
+      ctx.strokeText(label, w.x, y - 38);
+      ctx.fillText(label, w.x, y - 38);
+    }
+  }
+
+  private progress() {
+    return {
+      wave: this.wave,
+      level: this.player.level,
+      gear: this.weapons.reduce((n, w) => n + w.level, 0) + this.powers.reduce((n, p) => n + p.level, 0),
+    };
+  }
+
+  private createArena(): Arena {
+    return {
+      player: () => this.player,
+      movePlayer: (dx, dy) => {
+        this.player.x += dx;
+        this.player.y += dy;
+      },
+      hurtPlayer: (d) => this.hurtPlayer(d),
+      burnPlayer: (d) => {
+        if (this.player.hp <= 1) return;
+        this.player.hp = Math.max(1, this.player.hp - d);
+      },
+      healPlayer: (n) => {
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + n);
+      },
+      revivePlayer: (f) => {
+        this.player.hp = Math.round(this.player.maxHp * f);
+        this.player.invulnTimer = 2.5;
+        this.cine.announce('LEVANTE-SE', 'A PENA DO ANJO ARDE', '#fde68a');
+      },
+      queryEnemies: (x, y, r) => [...this.spatialHash.queryRadius(x, y, r, this.queryBuf)] as EnemyActor[],
+      damage: (a, amount, kx, ky, color) => this.damageEnemy(a as EnemyActor, amount, this.player.critChance, 160, kx, ky, color),
+      freeze: (a, t) => {
+        const e = a as EnemyActor;
+        if (e.titan) e.slowTimer = Math.max(e.slowTimer, t * 0.3);
+        else e.stunTimer = Math.max(e.stunTimer ?? 0, t);
+      },
+      summon: (count, x, y) => {
+        for (let i = 0; i < count && this.enemies.length < 90; i++) {
+          const def = pickCreatureForWave(this.biome.id, this.wave, 'small', Math.random);
+          const a = (i / count) * Math.PI * 2;
+          this.spawnEnemyAt(def, x + Math.cos(a) * 110, y + Math.sin(a) * 80, false);
+          this.titans.addDust(x + Math.cos(a) * 110, y + Math.sin(a) * 80, 30);
+        }
+      },
+      shake: (a) => {
+        if (this.save.settings.screenShake) this.trauma = Math.min(0.75, this.trauma + a);
+      },
+      burst: (x, y, r, color) => this.vfx.spawnGroundStrike(x, y, r, color, '#fef3c7', false),
+      lightning: (x1, y1, x2, y2, color) => this.vfx.spawnDarkCoreLightning(x1, y1, x2, y2, '#12061f', '#ffffff', color, 8, 0.22),
+      sound: (id, gain) => soundEngine.play3(id, gain),
+      smash: (x, y, r) => {
+        let broke = false;
+        for (const prop of [...this.world.getNearbyProps(x, y)]) {
+          if (prop.destroyed || prop.opened || prop.destructibleType === 'chest') continue;
+          if (Math.hypot(prop.x - x, prop.y - y) < r + prop.radius * 0.5) {
+            this.destroyProp(prop);
+            broke = true;
+          }
+        }
+        return broke;
+      },
+      splat: (x, y, size) => this.gore.splat(x, y, size, false),
+      corpse: (a, sprite, w, h) => {
+        const dir = a.facingRight ? 1 : -1;
+        this.gore.kill({
+          x: a.x, y: a.y, altitude: 0, dirX: -dir, dirY: 0.2, sprite, w, h,
+          facingRight: a.facingRight, toxic: false, large: true, boss: true, overkill: true,
+        });
+      },
+    };
   }
 
   public returnToTitle() {
@@ -1143,6 +1500,7 @@ export class HellfallEngine {
     if (code === 'Digit4') this.selectWeaponSlot(3);
     if (code === 'Digit5') this.selectWeaponSlot(4);
     if (code === 'KeyF') this.activateRage();
+    if (code === 'KeyV' || code === 'ShiftLeft') this.activateSkill();
     if (code === 'KeyQ') this.triggerPowerSlot('Q');
     if (code === 'KeyE') this.triggerPowerSlot('E');
     if (code === 'KeyR') this.triggerPowerSlot('R');
@@ -1181,7 +1539,10 @@ export class HellfallEngine {
       this.mouseDown = true;
       this.pointerActive = true;
     }
+    if (e.button === 2) this.activateSkill();
   };
+
+  private onContextMenu = (e: Event) => e.preventDefault();
 
   private onMouseUp = (e: MouseEvent) => {
     if (e.button === 0) this.mouseDown = false;
@@ -1206,6 +1567,7 @@ export class HellfallEngine {
     document.addEventListener('visibilitychange', this.onWindowBlur);
     this.canvas.addEventListener('mousemove', this.onMouseMove);
     this.canvas.addEventListener('mousedown', this.onMouseDown);
+    this.canvas.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('mouseup', this.onMouseUp);
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
   }
@@ -1218,6 +1580,7 @@ export class HellfallEngine {
     document.removeEventListener('visibilitychange', this.onWindowBlur);
     this.canvas.removeEventListener('mousemove', this.onMouseMove);
     this.canvas.removeEventListener('mousedown', this.onMouseDown);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('mouseup', this.onMouseUp);
     this.canvas.removeEventListener('wheel', this.onWheel);
   }
@@ -1355,9 +1718,15 @@ export class HellfallEngine {
       this.phase === 'paused' ||
       this.phase === 'levelup' ||
       this.phase === 'chest_reward' ||
+      this.phase === 'boss_weapon' ||
       this.phase === 'gameover' ||
       this.phase === 'victory'
     ) {
+      return;
+    }
+
+    if (this.phase === 'merchant') {
+      this.updateMerchantScene(dt);
       return;
     }
 
@@ -1452,6 +1821,19 @@ export class HellfallEngine {
     this.updateHazards(dt);
     this.updateXpOrbs(dt);
     this.updateParticles(dt);
+    this.titans.update(dt);
+    this.updateLoot(dt);
+    this.updateHunterSkill(dt);
+    this.updateProfane(dt);
+    this.updateMerchant(dt);
+    this.updateVitality(dt);
+    if ((this.phase as GamePhase) === 'merchant') return;
+    if (this.weaponOffer) return;
+    const arrival = this.titans.updateOmen(dt);
+    if (arrival) {
+      this.spawnTitan(arrival.enc, arrival.roaming);
+      return;
+    }
 
     // Trigger quick Epic Chest reward modal cleanly right after the supernova burst peaks!
     if (this.pendingChestRewardTimer > 0 && this.phase === 'playing') {
@@ -1484,12 +1866,14 @@ export class HellfallEngine {
     if (this.introTime < 0.55) {
       this.introCaption = 'UM FEIXE RASGA OS CÉUS...';
       this.player.z = 760;
+      this.player.anim = 'airdrop';
       this.camZoom = 1.25;
       this.camX = this.player.x;
       this.camY = this.player.y - 260;
     } else if (this.introTime < 1.25) {
       // Hunter plummets inside light beam
       this.introCaption = 'O CAÇADOR DESPENCA NO INFERNO';
+      this.player.anim = 'airdrop';
       const t = (this.introTime - 0.55) / 0.7;
       this.player.z = Math.max(0, 760 * (1 - t * t));
       this.camY = this.player.y - this.player.z * 0.42;
@@ -1497,6 +1881,7 @@ export class HellfallEngine {
     } else if (this.introTime < 2.25) {
       // Impact slam!
       this.player.z = 0;
+      this.player.anim = 'land';
       if (!this.introSlamDone) {
         this.introSlamDone = true;
         this.trauma = 0.42;
@@ -1533,6 +1918,7 @@ export class HellfallEngine {
     } else if (this.introTime < 3.65) {
       // Camera zooms out revealing the battlefield and approaching zombies
       this.introCaption = 'ALGO DESPERTA...';
+      this.player.anim = this.introTime < 3.15 ? 'land' : 'idle';
       this.camZoom += (0.86 - this.camZoom) * Math.min(1, dt * 2.6);
     } else if (this.introTime < 4.55) {
       // Hunter pumps shotgun & camera smoothly eases into Top-Down 1.0x gameplay
@@ -1648,8 +2034,9 @@ export class HellfallEngine {
     p.vy = my * speed;
     const prevX = p.x;
     const prevY = p.y;
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
+    const factor = this.titans.moveFactor();
+    p.x += p.vx * dt * factor;
+    p.y += p.vy * dt * factor;
 
     // Resolve collisions against solid procedural world props + auto-open Epic Chests on approach!
     const nearbyProps = this.world.getNearbyProps(p.x, p.y);
@@ -1921,7 +2308,7 @@ export class HellfallEngine {
     const totalProjectiles = Math.max(1, stats.projectileCount + this.player.bonusProjectiles);
     const spreadRad = (def.spreadDeg * Math.PI) / 180;
     const muzzleX = this.player.x + Math.cos(aimAngle) * 26;
-    const muzzleY = this.player.y - 18 + Math.sin(aimAngle) * 22;
+    const muzzleY = this.player.y - 22 + Math.sin(aimAngle) * 22;
 
     // Realistic pressurized volumetric Flamethrower jet!
     if (def.mechanic === 'flamethrower') {
@@ -2694,12 +3081,14 @@ export class HellfallEngine {
     this.spawnRing(ch.x, ch.y, 110, CHEST_INFO[ch.tier].color);
     this.pendingChestTier = ch.tier;
     this.pendingChestRewardTimer = 0.55;
+    this.dropProfane(rollProfane('chest'), ch.x + 46, ch.y + 26);
   }
 
   private updateWavesAndSpawning(dt: number) {
     // Calmaria: nenhuma criatura surge e o relógio da onda não anda
     if (this.calmTimer > 0) {
       this.calmTimer = Math.max(0, this.calmTimer - dt);
+      if (this.titans.omen) this.calmTimer = 0;
       this.waveTimer = 0;
       if (this.calmTimer === 0) {
         soundEngine.playWarning();
@@ -2709,11 +3098,13 @@ export class HellfallEngine {
     }
     const comp = computeWaveComposition(this.wave, this.difficulty.id, this.elapsedSeconds);
 
-    // Every wave spawns its unique Profane Boss after WAVE_BOSS_TRIGGER_SEC with a dramatic cutscene!
-    if (!this.bossSpawnedThisWave && this.waveTimer >= WAVE_BOSS_TRIGGER_SEC) {
+    // Chefe sorteado por onda: primeiro os sinais no ambiente, depois a criatura
+    const bossAlive = this.enemies.some((e) => e.isBoss && e.alive);
+    if (!this.bossSpawnedThisWave && this.waveTimer >= WAVE_BOSS_TRIGGER_SEC && !bossAlive && !this.titans.omen) {
       this.bossSpawnedThisWave = true;
-      this.spawnBossForWave(this.wave);
-      return;
+      this.titans.beginOmen(this.progress(), false);
+    } else if (!bossAlive && this.waveTimer > 20 && this.waveTimer < WAVE_BOSS_TRIGGER_SEC - 25 && this.titans.shouldRoam(dt, this.wave)) {
+      this.titans.beginOmen(this.progress(), true);
     }
 
     // Periodic flying ambushes with foreground vulto silhouette pass!
@@ -2781,37 +3172,60 @@ export class HellfallEngine {
     }
   }
 
-  private spawnBossForWave(wave: number) {
-    const bossDef = getBossForWave(wave);
-    const def = pickCreatureForWave(this.biome.id, wave, bossDef.isFlying ? 'flying' : 'large', Math.random);
-    const spot = this.findOpenSpawnSpot(310, 420);
-    const boss = this.spawnEnemyAt(def, spot.x, spot.y, true, bossDef);
-    boss.bossName = bossDef.name;
-    boss.bossTitle = `${bossDef.epithet} · Onda ${wave}`;
-    boss.bossDef = bossDef;
-    boss.altitude = bossDef.isFlying ? 240 : 180; // Dramatic aerial descent or heavy drop-slam during cutscene!
-    boss.radius = bossDef.radius;
+  private spawnTitan(enc: Encounter, roaming: boolean) {
+    const def: TitanDef = enc.def;
+    const tier = TIERS[enc.tier - 1];
+    const wave = Math.max(this.wave, 1);
+    const bossDef = getBossForWave(def.legacyWave ?? wave);
+    const creature = pickCreatureForWave(this.biome.id, wave, def.flying ? 'flying' : 'large', () => 0.37);
+    const spot = this.findOpenSpawnSpot(250, 330);
+    const boss = this.spawnEnemyAt(creature, spot.x, spot.y, true, def.legacyWave ? bossDef : undefined);
+    const comp = computeWaveComposition(wave, this.difficulty.id, this.elapsedSeconds);
+    const bossScale = computeBossDifficultyScaling(this.difficulty.id);
+    // vida e dano seguem a onda atual e escalam forte nos níveis Difícil+
+    const hpMult = getBossForWave(wave).hpMult * def.hpMod * tier.hp;
+    boss.maxHp = boss.hp = Math.round(230 * comp.hpScale * hpMult * 0.82 * bossScale.hpMult);
+    boss.radius = Math.round(def.radius * tier.scale);
+    boss.damage = Math.round((13 + wave * 2.1) * Math.max(0.6, comp.damageScale * 0.75) * bossScale.damageMult);
+    boss.speed = Math.round(def.speed * bossScale.speedMult);
+    boss.bossName = enc.tier === 4 ? `${def.name} · RUBRO` : def.name;
+    boss.bossTitle = `Nível ${enc.tier} · ${tier.name}`;
+    boss.roaming = roaming;
+    boss.altitude = def.flying ? 46 : 0;
     boss.facingRight = boss.x < this.player.x;
+    boss.titan = new TitanBrain(def, enc.tier, boss, boss.damage, bossScale.attackRateMult, {
+      speedMult: bossScale.speedMult,
+      windupMult: bossScale.windupMult,
+      recoverMult: bossScale.recoverMult,
+      poiseMult: bossScale.poiseMult,
+      comboChance: bossScale.comboChance,
+      comboBeforeEnrage: bossScale.comboBeforeEnrage,
+      enrageThreshold: bossScale.enrageThreshold,
+    });
+    if (def.legacyWave) boss.bossDef = { ...bossDef, cutsceneColor: boss.titan.color };
+    this.titans.registerSpawn(def);
 
-    // Start 3.0s Cinematic Boss Entrance Cutscene!
     this.bossCutsceneBossId = boss.id;
     this.bossCutsceneTimer = 0;
     this.bossCutsceneSlamDone = false;
+    this.bossCutsceneRoared = false;
+    this.bossCutsceneDuration = enc.tier === 4 ? 4.6 : def.id === 'deus_ruina' ? 4.4 : 3.6;
     this.bossCutsceneInfo = {
-      bossName: bossDef.name,
-      bossTitle: bossDef.title,
-      epithet: bossDef.epithet,
-      quote: bossDef.cutsceneQuote,
+      bossName: boss.bossName,
+      bossTitle: `Nível ${enc.tier} · ${tier.name}`,
+      epithet: def.epithet,
+      quote: enc.tier === 4 ? `Banhado em energia rubra, ele voltou. ${def.quote}` : def.quote,
       wave,
-      accentColor: bossDef.cutsceneColor,
-      archetype: bossDef.archetype,
+      accentColor: boss.titan.color,
+      archetype: def.rig,
       progress: 0,
     };
     this.phase = 'boss_cutscene';
     this.keys.clear();
     this.mouseDown = false;
     document.body.dataset.state = 'boss_cutscene';
-    soundEngine.playBossEntranceRoar(bossDef.isFlying);
+    soundEngine.startBossMusic();
+    soundEngine.play3('rumble');
     this.emitHud(true);
   }
 
@@ -2819,46 +3233,35 @@ export class HellfallEngine {
     this.bossCutsceneTimer += dt;
     const progress = Math.min(1, this.bossCutsceneTimer / this.bossCutsceneDuration);
     const boss = this.enemies.find((e) => e.id === this.bossCutsceneBossId && e.alive);
-
-    if (boss && boss.bossDef) {
-      boss.animTime += dt * (boss.bossDef.isFlying ? 1.15 : 4.2);
-      boss.bossOrbAngle += dt * 2.8;
-      // Smoothly pan camera & zoom directly onto the arriving Boss
-      const camLerp = 1 - Math.exp(-5.5 * dt);
+    const titan = boss?.titan;
+    if (boss && titan) {
+      titan.time += dt;
+      const camLerp = 1 - Math.exp(-3.2 * dt);
+      const h = titan.def.height * titan.tier.scale;
+      const fit = Math.min(1.6, Math.max(0.6, (this.viewH * 0.34) / h));
       this.camX += (boss.x - this.camX) * camLerp;
-      this.camY += (boss.y - 26 - this.camY) * camLerp;
-      this.camZoom += (Math.max(1.22, this.userZoom * 1.28) - this.camZoom) * camLerp;
-
-      if (boss.bossDef.isFlying) {
-        // Sinister dragon swoops smoothly down into combat altitude while beating wings!
-        const descend = Math.min(1, progress / 0.62);
-        const eased = 1 - Math.pow(1 - descend, 3);
-        boss.altitude = 240 - (240 - 46) * eased;
-        if (!this.bossCutsceneSlamDone && progress >= 0.42) {
-          this.bossCutsceneSlamDone = true;
-          this.vfx.spawnGroundStrike(boss.x, boss.y, 145, boss.bossDef.cutsceneColor, '#fde047', true);
-          this.trauma = Math.min(0.6, this.trauma + 0.28);
-        }
-      } else {
-        // Heavy Profane Titan / Bloated Glutton drops into the arena with a 3D crater impact!
-        const drop = Math.min(1, progress / 0.34);
-        boss.altitude = Math.max(0, 180 * (1 - drop * drop));
-        if (!this.bossCutsceneSlamDone && drop >= 1) {
-          this.bossCutsceneSlamDone = true;
-          this.vfx.spawnGroundStrike(boss.x, boss.y, 158, boss.bossDef.cutsceneColor, '#fef08a', true);
-          soundEngine.playCinematicDropSlam();
-          this.trauma = Math.min(0.65, this.trauma + 0.34);
-        }
+      this.camY += (boss.y - h * 0.5 + (this.viewH * 0.13) / this.camZoom - this.camY) * camLerp;
+      // aproximação lenta durante toda a apresentação
+      this.camZoom += (fit * (0.86 + progress * 0.22) - this.camZoom) * camLerp;
+      if (!this.bossCutsceneSlamDone && progress >= 0.54) {
+        this.bossCutsceneSlamDone = true;
+        const flies = Boolean(titan.def.flying);
+        this.titans.impact(boss.x, boss.y, 170, flies ? 0 : boss.radius * 1.6, titan.color);
+        soundEngine.playCinematicDropSlam();
+      }
+      if (!this.bossCutsceneRoared && progress >= 0.64) {
+        this.bossCutsceneRoared = true;
+        soundEngine.play3(titan.def.rig === 'aranha' || titan.def.rig === 'observador' ? 'screech' : titan.def.radius > 60 ? 'colossal_roar' : 'titan_roar');
+        if (this.save.settings.screenShake) this.trauma = Math.min(0.7, this.trauma + 0.45);
+      }
+      if (progress < 0.54 && Math.random() < dt * 14) {
+        this.titans.addDust(boss.x + (Math.random() - 0.5) * 180, boss.y + (Math.random() - 0.5) * 70, 24 + Math.random() * 30);
+        this.titans.addDebris(boss.x, boss.y, 1, '#6b5343', 220);
       }
     }
-
-    if (this.bossCutsceneInfo) {
-      this.bossCutsceneInfo = { ...this.bossCutsceneInfo, progress };
-    }
-
-    if (this.bossCutsceneTimer >= this.bossCutsceneDuration || !boss) {
-      this.skipBossCutscene();
-    }
+    this.titans.updateFx(dt);
+    if (this.bossCutsceneInfo) this.bossCutsceneInfo = { ...this.bossCutsceneInfo, progress };
+    if (this.bossCutsceneTimer >= this.bossCutsceneDuration || !boss) this.skipBossCutscene();
   }
 
   private spawnEnemyAt(
@@ -2873,18 +3276,19 @@ export class HellfallEngine {
       ? 'normal'
       : rollCreatureRarityTier(this.wave, this.difficulty.id, Math.random());
     const tierCfg = getCreatureTierConfig(rarityTier);
+    const bossScale = isBoss ? computeBossDifficultyScaling(this.difficulty.id) : null;
 
     const maxHp =
       isBoss && bossDef
-        ? Math.round(def.hp * comp.hpScale * bossDef.hpMult)
+        ? Math.round(def.hp * comp.hpScale * bossDef.hpMult * (bossScale?.hpMult ?? 1))
         : Math.round(def.hp * comp.hpScale * tierCfg.hpMult);
     const damage =
       isBoss && bossDef
-        ? Math.round(def.damage * comp.damageScale * bossDef.damageMult)
+        ? Math.round(def.damage * comp.damageScale * bossDef.damageMult * (bossScale?.damageMult ?? 1))
         : Math.round(def.damage * comp.damageScale * tierCfg.damageMult);
     const speed =
       isBoss && bossDef
-        ? Math.round(def.speed * comp.speedScale * bossDef.speedMult)
+        ? Math.round(def.speed * comp.speedScale * bossDef.speedMult * (bossScale?.speedMult ?? 1))
         : Math.round(def.speed * comp.speedScale * tierCfg.speedMult);
 
     const enemy: EnemyActor = {
@@ -2963,6 +3367,24 @@ export class HellfallEngine {
       const dy = this.player.y - e.y;
       const dist = Math.hypot(dx, dy) || 1;
 
+      if (e.titan) {
+        if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt);
+        // atordoamento e lentidão de armas apenas atrasam o gigante
+        if ((e.stunTimer ?? 0) > 0) {
+          e.slowTimer = Math.max(e.slowTimer, e.stunTimer! * 0.5);
+          e.stunTimer = 0;
+        }
+        const slowed = e.slowTimer > 0;
+        if (slowed) e.slowTimer = Math.max(0, e.slowTimer - dt);
+        if (e.burnTimer > 0) {
+          e.burnTimer -= dt;
+          if (this.frameCount % 20 === 0) this.damageEnemy(e, Math.max(2, Math.round(e.burnDps * 0.33)), 0, 0, 0, 0, '#fb923c');
+          if (!e.alive) continue;
+        }
+        this.titans.updateBoss(e, slowed ? dt * 0.8 : dt);
+        continue;
+      }
+
       // Distance Culling / Despawn far stragglers (never despawn bosses)
       if (!e.isBoss && dist > 1500) {
         this.enemies.splice(i, 1);
@@ -3011,30 +3433,13 @@ export class HellfallEngine {
       const dirY = dy / dist;
       e.facingRight = dx >= 0;
 
-      // Boss phase escalation at 50% HP + orbiting hellfire spheres spin
-      if (e.isBoss) {
-        e.bossOrbAngle += dt * (e.bossPhase === 2 ? 3.2 : 2.15);
-        if (e.bossDef?.isFlying) {
-          e.altitude = 46 + Math.sin(this.elapsedSeconds * 3.2 + e.id) * 6;
-        }
-        if (e.bossPhase === 1 && e.hp < e.maxHp * 0.5) {
-          e.bossPhase = 2;
-          e.speed = Math.round(e.speed * 1.24);
-          soundEngine.playBossEntranceRoar(Boolean(e.bossDef?.isFlying));
-          this.triggerExplosion(e.x, e.y, 140, 0, e.bossDef?.cutsceneColor ?? '#dc2626', '#fbbf24');
-        }
-      }
-
       // Telegraph windup resolution
       if (e.telegraphTimer > 0) {
         e.telegraphTimer -= dt;
         e.anim = 'attack';
         e.animTime += dt * (e.bossDef?.isFlying ? 1.4 : 9);
         if (e.telegraphTimer <= 0) {
-          if (e.isBoss && e.bossDef && e.bossActiveAttack) {
-            this.executeBossAttack(e, e.bossActiveAttack, dx, dy, dist);
-            e.bossActiveAttack = undefined;
-          } else if (e.telegraphType === 'charge' || e.telegraphType === 'swoop') {
+          if (e.telegraphType === 'charge' || e.telegraphType === 'swoop') {
             e.vx = e.chargeDirX * e.speed * 2.9;
             e.vy = e.chargeDirY * e.speed * 2.9;
           } else if (e.telegraphType === 'shoot') {
@@ -3079,32 +3484,7 @@ export class HellfallEngine {
         let desiredVx = dirX * e.speed * speedMult;
         let desiredVy = dirY * e.speed * speedMult;
 
-        if (e.isBoss && e.bossDef) {
-          // Flying Dragons circle menacingly at mid-range; Ground Titans stalk directly
-          if (e.bossDef.isFlying && dist < 240) {
-            const strafe = (e.bossAttackIndex % 2 === 0 ? 1 : -1) * 0.85;
-            desiredVx = (dirX * 0.25 - dirY * strafe) * e.speed * speedMult;
-            desiredVy = (dirY * 0.25 + dirX * strafe) * e.speed * speedMult;
-          }
-          if (e.attackCooldown <= 0 && dist < 520) {
-            const attacks = e.bossDef.attacks;
-            const chosen = attacks[e.bossAttackIndex % attacks.length];
-            e.bossAttackIndex++;
-            e.bossActiveAttack = chosen;
-            if (chosen === 'belly_slam' || chosen === 'devour_pull' || chosen === 'void_singularity') {
-              e.telegraphType = 'slam';
-              e.telegraphTimer = 0.68;
-            } else if (chosen === 'dragon_dive_bomb' || chosen === 'shadow_blink') {
-              e.telegraphType = 'swoop';
-              e.telegraphTimer = 0.56;
-              e.chargeDirX = dirX;
-              e.chargeDirY = dirY;
-            } else {
-              e.telegraphType = 'shoot';
-              e.telegraphTimer = 0.55;
-            }
-          }
-        } else if (e.def.ai === 'flanker') {
+        if (e.def.ai === 'flanker') {
           const perp = (e.id % 2 === 0 ? 1 : -1) * 0.62;
           desiredVx = (dirX - dirY * perp) * e.speed * speedMult;
           desiredVy = (dirY + dirX * perp) * e.speed * speedMult;
@@ -3205,157 +3585,8 @@ export class HellfallEngine {
     }
   }
 
-  private executeBossAttack(e: EnemyActor, attack: BossAttackKind, dx: number, dy: number, dist: number) {
-    const baseAng = Math.atan2(dy, dx);
-    const col = e.bossDef?.cutsceneColor ?? '#dc2626';
-    const spawnBossBolt = (ang: number, spd: number, rad: number, color: string, secondary = '#fef08a') => {
-      this.projectiles.push({
-        active: true,
-        fromPlayer: false,
-        x: e.x,
-        y: e.y - 16 - e.altitude,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        radius: rad,
-        damage: e.damage,
-        pierce: 1,
-        rangeLeft: 660,
-        areaRadius: 0,
-        critChance: 0,
-        knockback: 55,
-        lifesteal: 0,
-        color,
-        secondaryColor: secondary,
-        mechanic: 'enemy_bolt',
-        hitIds: new Set<number>(),
-        life: 2.8,
-      });
-    };
-
-    switch (attack) {
-      case 'belly_slam': {
-        const rad = e.bossPhase === 2 ? 168 : 140;
-        this.vfx.spawnGroundStrike(e.x, e.y, rad, col, '#bef264', true);
-        soundEngine.playExplosion();
-        if (dist < rad + this.player.radius) this.hurtPlayer(Math.round(e.damage * 1.35));
-        const ringCount = e.bossPhase === 2 ? 10 : 7;
-        for (let k = 0; k < ringCount; k++) {
-          spawnBossBolt((k / ringCount) * Math.PI * 2, 260, 7, '#84cc16', '#ecfccb');
-        }
-        break;
-      }
-      case 'bile_barrage': {
-        const count = e.bossPhase === 2 ? 7 : 5;
-        for (let b = 0; b < count; b++) {
-          const ang = baseAng + (b - (count - 1) / 2) * 0.22;
-          spawnBossBolt(ang, 310 + (b % 2) * 45, 7, '#a3e635', '#fef9c3');
-        }
-        soundEngine.playWeaponFire('acid');
-        break;
-      }
-      case 'devour_pull': {
-        // Pulls Hunter slightly inward and emits a visceral shockwave
-        const pull = Math.min(82, dist * 0.28);
-        if (dist > 70) {
-          this.player.x -= (dx / dist) * pull;
-          this.player.y -= (dy / dist) * pull;
-        }
-        this.vfx.spawnGroundStrike(e.x, e.y, 130, '#dc2626', '#fca5a5', false);
-        soundEngine.playBossRoar();
-        break;
-      }
-      case 'dragon_orb_volley': {
-        // Fires blazing fireballs directly from the Dragon's orbiting hellfire spheres!
-        const orbs = e.bossDef?.orbitingOrbs ?? 5;
-        const volley = e.bossPhase === 2 ? orbs + 3 : orbs;
-        for (let k = 0; k < volley; k++) {
-          const ang = baseAng + (k - (volley - 1) / 2) * 0.2;
-          spawnBossBolt(ang, 355, 9, '#f97316', '#fef08a');
-        }
-        soundEngine.playExplosion();
-        break;
-      }
-      case 'dragon_flame_sweep': {
-        const flames = e.bossPhase === 2 ? 11 : 8;
-        for (let k = 0; k < flames; k++) {
-          const ang = baseAng + (k - (flames - 1) / 2) * 0.14;
-          spawnBossBolt(ang, 290 + k * 14, 8, '#ef4444', '#fde047');
-        }
-        soundEngine.playWeaponFire('flame_heavy');
-        break;
-      }
-      case 'dragon_dive_bomb': {
-        e.vx = e.chargeDirX * e.speed * 3.2;
-        e.vy = e.chargeDirY * e.speed * 3.2;
-        this.vfx.spawnGroundStrike(e.x, e.y, 135, col, '#fde047', true);
-        soundEngine.playFlyingVultoWhoosh();
-        break;
-      }
-      case 'radiant_cross': {
-        const rays = e.bossPhase === 2 ? 8 : 4;
-        for (let k = 0; k < rays; k++) {
-          const ang = (k / rays) * Math.PI * 2 + e.bossOrbAngle * 0.3;
-          spawnBossBolt(ang, 360, 8, '#fbbf24', '#ffffff');
-          spawnBossBolt(ang, 260, 7, '#f59e0b', '#fef08a');
-        }
-        soundEngine.playWeaponFire('holy');
-        break;
-      }
-      case 'feather_fan': {
-        const count = e.bossPhase === 2 ? 9 : 6;
-        for (let k = 0; k < count; k++) {
-          const ang = baseAng + (k - (count - 1) / 2) * 0.17;
-          spawnBossBolt(ang, 390, 6, '#f43f5e', '#fde68a');
-        }
-        soundEngine.playWeaponFire('bone');
-        break;
-      }
-      case 'steam_mortar': {
-        for (let k = 0; k < (e.bossPhase === 2 ? 6 : 4); k++) {
-          const ang = baseAng + (Math.random() - 0.5) * 0.7;
-          spawnBossBolt(ang, 285 + Math.random() * 90, 9, '#ea580c', '#fed7aa');
-        }
-        this.vfx.spawnGroundStrike(e.x, e.y, 115, '#f97316', '#fde047', false);
-        soundEngine.playWeaponFire('cannon');
-        break;
-      }
-      case 'swarm_summon': {
-        const count = e.bossPhase === 2 ? 4 : 3;
-        for (let s = 0; s < count && this.enemies.length < 140; s++) {
-          const minion = pickCreatureForWave(this.biome.id, this.wave, 'small', Math.random);
-          const a = (s / count) * Math.PI * 2;
-          this.spawnEnemyAt(minion, e.x + Math.cos(a) * 66, e.y + Math.sin(a) * 52, false);
-        }
-        this.vfx.spawnGroundStrike(e.x, e.y, 96, col, '#e9d5ff', false);
-        soundEngine.playBossRoar();
-        break;
-      }
-      case 'void_singularity': {
-        const bolts = e.bossPhase === 2 ? 12 : 8;
-        for (let k = 0; k < bolts; k++) {
-          const ang = (k / bolts) * Math.PI * 2 + e.bossOrbAngle;
-          spawnBossBolt(ang, 310, 8, '#a855f7', '#f5d0fe');
-        }
-        this.vfx.spawnGroundStrike(e.x, e.y, 145, '#9333ea', '#e9d5ff', true);
-        soundEngine.playWeaponFire('void');
-        break;
-      }
-      case 'shadow_blink': {
-        const blinkAng = baseAng + (Math.random() < 0.5 ? 1.1 : -1.1);
-        e.x = this.player.x + Math.cos(blinkAng) * 210;
-        e.y = this.player.y + Math.sin(blinkAng) * 165;
-        this.vfx.spawnGroundStrike(e.x, e.y, 105, '#c084fc', '#f5d0fe', false);
-        for (let k = 0; k < 5; k++) {
-          spawnBossBolt(Math.atan2(this.player.y - e.y, this.player.x - e.x) + (k - 2) * 0.24, 345, 7, '#c084fc', '#ffffff');
-        }
-        soundEngine.playWeaponFire('void');
-        break;
-      }
-    }
-  }
-
-  private hurtPlayer(rawDamage: number) {
-    if (this.player.invulnTimer > 0 || this.phase !== 'playing') return;
+  private hurtPlayer(rawDamage: number): boolean {
+    if (this.player.invulnTimer > 0 || this.phase !== 'playing' || this.defeatDelayTimer > 0) return false;
     let dmg = calculatePlayerDamageTaken(rawDamage, this.player.armor);
 
     if (this.player.shield > 0) {
@@ -3368,6 +3599,7 @@ export class HellfallEngine {
       this.player.hp = Math.max(0, this.player.hp - dmg);
       this.player.hitFlash = 0.22;
       this.player.invulnTimer = 0.55;
+      this.sinceHurt = 0;
       // Edge-only arterial blood splatter spike that fades out smoothly!
       this.damageBloodAlpha = Math.min(1, this.damageBloodAlpha + 0.58 + Math.min(0.42, dmg / Math.max(38, this.player.maxHp)));
       if (this.save.settings.screenShake) {
@@ -3381,7 +3613,8 @@ export class HellfallEngine {
       }
     }
 
-    if (this.player.hp <= 0) {
+    this.titans.onPlayerHurt();
+    if (this.player.hp <= 0 && !this.titans.tryRevive()) {
       this.player.anim = 'death';
       if (this.defeatDelayTimer <= 0) {
         this.defeatDelayTimer = 2.4;
@@ -3395,6 +3628,7 @@ export class HellfallEngine {
       }
     }
     this.emitHud(true);
+    return true;
   }
 
   private updateProjectiles(dt: number) {
@@ -3485,7 +3719,16 @@ export class HellfallEngine {
         // Check destructible props (crates, explosive barrels, closed epic chests)
         const props = this.world.getNearbyProps(pr.x, pr.y);
         for (const prop of props) {
-          if (prop.kind !== 'destructible' || prop.destroyed || prop.opened) continue;
+          if (prop.destroyed || prop.opened) continue;
+          if (prop.kind !== 'destructible') {
+            // cenário sólido racha sob tiros sem deter o disparo
+            if (Math.hypot(prop.x - pr.x, prop.y - 18 - pr.y) < prop.radius * 0.7 + pr.radius) {
+              prop.hp -= pr.damage * 0.25;
+              if (prop.hp <= 0) this.destroyProp(prop);
+              else if (this.frameCount % 6 === 0) this.titans.addDebris(pr.x, pr.y + 18, 1, '#6b4a2e', 110);
+            }
+            continue;
+          }
           if (Math.hypot(prop.x - pr.x, prop.y - pr.y) < prop.radius + pr.radius + 6) {
             prop.hp -= pr.damage;
             if (prop.hp <= 0) this.destroyProp(prop);
@@ -3498,8 +3741,37 @@ export class HellfallEngine {
         }
         if (!pr.active) continue;
 
+        // Chefes: colisão por partes do corpo; o disparo explode na superfície atingida
+        for (const boss of this.enemies) {
+          if (!boss.titan || !boss.alive || pr.hitIds.has(boss.id)) continue;
+          const part = boss.titan.hitTest(pr.x, pr.y, pr.vx, pr.vy, pr.radius);
+          if (!part) continue;
+          pr.hitIds.add(boss.id);
+          const spd = Math.hypot(pr.vx, pr.vy) || 1;
+          if (boss.titan.invulnerable) {
+            this.titans.onBossHit(boss, pr.x, pr.y, pr.vx / spd, pr.vy / spd, { ...part, mult: 0.45 }, pr.color, 1);
+          } else {
+            const dmg = pr.damage * part.mult * (boss.titan.state === 'down' ? 1.3 : 1);
+            this.titans.onBossHit(boss, pr.x, pr.y, pr.vx / spd, pr.vy / spd, part, pr.color, dmg);
+            if (pr.mechanic === 'cryo') boss.slowTimer = 1;
+            if (pr.mechanic === 'flamethrower' || pr.mechanic === 'fire_cannon') {
+              boss.burnTimer = Math.max(boss.burnTimer, 2.6);
+              boss.burnDps = Math.max(boss.burnDps, Math.round(pr.damage * 0.35));
+            }
+            this.damageEnemy(boss, dmg, pr.critChance, 0, pr.vx / spd, pr.vy / spd, pr.color, pr.lifesteal);
+            if (pr.fx) this.applyHitFx(pr, boss);
+            if (pr.mechanic === 'electric') this.triggerChainLightning(boss, Math.round(pr.damage * 0.72), 3);
+            if (pr.areaRadius > 0 && pr.mechanic !== 'flamethrower' && pr.mechanic !== 'electric') this.handleProjectileAreaImpact(pr);
+          }
+          // um corpo gigante detém o disparo (perfuração alta atravessa e segue)
+          pr.pierce -= 3;
+          if (pr.pierce <= 0) pr.active = false;
+          break;
+        }
+        if (!pr.active) continue;
+
         // Check enemies via Spatial Hash
-        const hits = [...this.spatialHash.queryRadius(pr.x, pr.y, pr.radius + 8, this.queryBuf)];
+        const hits = [...this.spatialHash.queryRadius(pr.x, pr.y, pr.radius + 8, this.queryBuf)].filter((e) => !e.titan);
         for (let h = 0; h < hits.length; h++) {
           const e = hits[h];
           if (pr.hitIds.has(e.id)) continue;
@@ -3696,11 +3968,16 @@ export class HellfallEngine {
 
     if (damage > 0) {
       const hits = this.spatialHash.queryRadius(x, y, radius, this.queryBuf);
-      for (const e of hits) {
+      for (const e of [...hits]) {
         const dx = e.x - x;
         const dy = e.y - y;
         const d = Math.hypot(dx, dy) || 1;
         this.damageEnemy(e, damage, this.player.critChance, 220, dx / d, dy / d, color);
+      }
+      // explosões também derrubam o cenário
+      for (const prop of [...this.world.getNearbyProps(x, y)]) {
+        if (prop.destroyed || prop.opened || prop.destructibleType === 'chest') continue;
+        if (Math.hypot(prop.x - x, prop.y - y) < radius * 0.6) this.destroyProp(prop);
       }
     }
   }
@@ -3721,19 +3998,34 @@ export class HellfallEngine {
   }
 
   private destroyProp(prop: WorldProp) {
+    if (prop.destroyed) return;
     prop.destroyed = true;
+    if (Math.random() < 0.12) this.spawnGem(prop.x, prop.y);
     if (prop.destructibleType === 'barrel') {
       this.triggerExplosion(prop.x, prop.y, 130, Math.round(90 * this.player.damageMult), '#f97316', '#fde047');
-    } else {
-      soundEngine.playEnemyHit(true);
-      this.xpOrbs.push({
-        active: true,
-        x: prop.x,
-        y: prop.y,
-        value: 20,
-        kind: Math.random() < 0.4 ? 'heart' : 'xp',
-        bobPhase: 0,
-      });
+      this.titans.addCrater(prop.x, prop.y, 46);
+      return;
+    }
+    soundEngine.play3(prop.kind === 'bio_tree' ? 'bone_break' : 'heavy_hit', 0.5);
+    const hurtNearby = (r: number, dmg: number, color: string) => {
+      for (const e of [...this.spatialHash.queryRadius(prop.x, prop.y, r, this.queryBuf)]) {
+        if (e.titan) continue;
+        const d = Math.hypot(e.x - prop.x, e.y - prop.y) || 1;
+        this.damageEnemy(e, Math.round(dmg * this.player.damageMult), 0, 200, (e.x - prop.x) / d, (e.y - prop.y) / d, color);
+      }
+    };
+    const debris: Record<string, string> = { bio_tree: '#4b3221', buried_rock: '#6f6560', ribcage: '#d9cbb0', ruin_pillar: '#7b6a5a', altar: '#5c4a52', torch: '#5a3a22' };
+    this.titans.addDebris(prop.x, prop.y, prop.kind === 'destructible' ? 8 : 18, debris[prop.kind] ?? '#6b4a2e', 280);
+    this.titans.addDust(prop.x, prop.y, prop.radius * 2);
+    const drop = (kind: 'xp' | 'heart', value: number) => this.xpOrbs.push({ active: true, x: prop.x, y: prop.y, value, kind, bobPhase: 0 });
+    // cada objeto reage de um jeito
+    if (prop.kind === 'destructible') drop(Math.random() < 0.4 ? 'heart' : 'xp', 20);
+    else if (prop.kind === 'buried_rock') hurtNearby(110, 45, '#d6c3a1');
+    else if (prop.kind === 'bio_tree' || prop.kind === 'ruin_pillar') hurtNearby(95, 70, '#c9a27a');
+    else if (prop.kind === 'ribcage') drop('xp', 35);
+    else if (prop.kind === 'altar') drop('heart', 45);
+    else if (prop.kind === 'torch') {
+      this.hazards.push({ active: true, x: prop.x, y: prop.y, radius: 56, dps: 40, life: 4, maxLife: 4, kind: 'fire', fromPlayer: true });
     }
   }
 
@@ -3747,18 +4039,23 @@ export class HellfallEngine {
     impactColor: string,
     lifesteal = 0
   ) {
-    if (!e.alive) return;
+    if (!e.alive || e.titan?.invulnerable) return;
+    const bossScale = e.isBoss ? computeBossDifficultyScaling(this.difficulty.id) : null;
+    const baseResist = e.isBoss
+      ? this.difficulty.resistance + (bossScale?.resistanceBonus ?? 0)
+      : this.difficulty.resistance * Math.min(1, this.elapsedSeconds / RAMP_FULL_SEC);
     const res = calculateDamage({
       baseDamage: rawDamage,
       damageMultiplier: this.rageTimer > 0 ? 1.35 : 1,
       critChance,
       critRoll: Math.random(),
-      targetResistance: this.difficulty.resistance * Math.min(1, this.elapsedSeconds / RAMP_FULL_SEC) + (e.def.traits.armored ? 0.12 : 0),
+      targetResistance: baseResist + (e.def.traits.armored ? 0.12 : 0),
     });
 
     e.hp -= res.amount;
     e.hitFlash = 0.085;
-    const kbResist = e.isBoss ? 0.12 : e.def.category === 'large' ? 0.35 : 1;
+    e.titan?.onDamaged(res.amount, this.titans.host(e));
+    const kbResist = e.titan ? 0 : e.isBoss ? 0.12 : e.def.category === 'large' ? 0.35 : 1;
     e.vx += kx * knockback * kbResist;
     e.vy += ky * knockback * kbResist;
 
@@ -3807,6 +4104,10 @@ export class HellfallEngine {
       e.deathVy = ky * 140;
       e.deathSpin = (kx >= 0 ? 1 : -1) * 4.5;
       this.kills += 1;
+      this.titans.onKill();
+      if (!e.titan) this.dropProfane(rollProfane('drop'), e.x, e.y);
+      else this.dropProfane(rollProfane('boss'), e.x - 60, e.y + 30);
+      if (!e.titan && Math.random() < (e.def.category === 'large' ? 0.18 : 0.028)) this.spawnGem(e.x, e.y);
       this.combo += 1;
       this.comboTimer = 3.2;
       this.score += Math.round((e.isBoss ? 2500 : e.def.xpValue * 10) * (1 + Math.min(3, this.combo * 0.02)));
@@ -3826,7 +4127,11 @@ export class HellfallEngine {
 
       // Morte sangrenta: cadáver, desmembramento e sangue permanente no chão
       const visual = this.enemyVisual(e, false, 0);
-      this.gore.kill({
+      if (e.titan) {
+        const def = e.titan.def;
+        this.titans.onBossDeath(e, null);
+        this.dropBossLoot(e.x, e.y, def.id, e.titan.tier.tier);
+      } else this.gore.kill({
         x: e.x,
         y: e.y,
         altitude: e.altitude,
@@ -3897,8 +4202,10 @@ export class HellfallEngine {
         // Guaranteed Legendary Treasure Chest on every Wave Boss defeat!
         this.spawnMapChest(rollChestTier(BOSS_CHEST_ODDS, Math.random()), e.x, e.y, true);
 
-        // Advance cleanly to next wave (or Victory on final Wave 10 Boss defeat!)
-        if (this.wave >= TOTAL_WAVES) {
+        // Encontros errantes dão recompensa mas não avançam a onda
+        if (e.roaming) {
+          this.emitHud(true);
+        } else if (this.wave >= TOTAL_WAVES) {
           this.finishRun(true);
           return;
         } else {
@@ -4156,7 +4463,8 @@ export class HellfallEngine {
           title: bossActor.bossTitle ?? 'Chefe Demoníaco',
           hp: Math.max(0, Math.round(bossActor.hp)),
           maxHp: bossActor.maxHp,
-          phase: bossActor.bossPhase,
+          phase: bossActor.titan?.enraged ? 2 : 1,
+          tier: bossActor.titan?.tier.tier ?? 1,
         }
       : null;
 
@@ -4190,6 +4498,15 @@ export class HellfallEngine {
       combo: this.combo,
       score: this.score,
       objectiveText,
+      skill: {
+        name: this.hunter.skill.name,
+        color: this.hunter.color,
+        remaining: this.skillCd,
+        cooldown: this.skillCdMax,
+      },
+      cursed: this.cursed,
+      merchantStock: this.phase === 'merchant' ? this.merchantStock : null,
+      profaneIds: [...this.profane],
       activeWeaponIndex: this.activeWeaponIndex,
       weapons: this.weapons.map((w) => ({ ...w })),
       powers: this.powers.map((p) => ({ ...p })),
@@ -4201,6 +4518,8 @@ export class HellfallEngine {
       introCaption: this.introCaption,
       levelUpChoices: this.levelUpChoices,
       chestReward: this.chestReward,
+      relics: this.titans.relics.map((r) => ({ ...r })),
+      weaponOffer: this.weaponOffer,
       graceRemainingSec: Math.ceil(this.calmTimer),
       chestProgress: this.mapChests.reduce((m, c) => (c.opened ? m : Math.max(m, c.progress)), 0),
       nextChestSec: Math.ceil(Math.max(0, this.worldChestTimer)),
@@ -4324,7 +4643,9 @@ export class HellfallEngine {
     // 2.5 Hollywood Ground-Fracture Webs (cracked glowing scorch earth beneath actors!)
     this.vfx.renderGroundLayer(ctx);
 
+    this.titans.drawGround(ctx, this.camX, this.camY, viewWorldW, viewWorldH);
     this.gore.renderCorpses(ctx);
+    for (const e of this.enemies) if (e.titan && e.alive) this.titans.drawBossGround(ctx, e);
 
     // 3. Active Ground Hazards (Acid pools, Gravity vortexes, Proximity Mines)
     for (const h of this.hazards) {
@@ -4609,6 +4930,9 @@ export class HellfallEngine {
       if (Math.abs(ch.x - this.camX) > viewWorldW * 0.6 || Math.abs(ch.y - this.camY) > viewWorldH * 0.6) continue;
       queue.push({ y: ch.y, draw: () => this.drawRelicChest(ctx, ch) });
     }
+
+    const mer = this.merchant;
+    if (mer && this.phase !== 'merchant') queue.push({ y: mer.y, draw: () => drawMerchant(ctx, mer, this.elapsedSeconds) });
 
     // Ground enemies & bosses (flying enemies & flying dragon bosses draw on top after queue)
     const flyingToDraw: EnemyActor[] = [];
@@ -4934,6 +5258,8 @@ export class HellfallEngine {
 
     // 8.5 Hollywood VFX Studio Layer (Dark-core lightning, angular energy spikes, plasma wisps, sub-emitting shards)
     this.vfx.renderForegroundLayer(ctx, this.elapsedSeconds);
+    this.drawLoot(ctx);
+    this.titans.drawAir(ctx, this.enemies.filter((e) => e.titan && e.alive));
 
     // 9. Cinematic Intro Sky-Beam Light Shaft!
     if (this.phase === 'intro' && this.introTime < 1.55) {
@@ -5005,6 +5331,20 @@ export class HellfallEngine {
     // 12. Screen-Space Volumetric Fog Band & Atmospheric Vignette
     this.renderCinematicLayer(ctx);
     this.renderAtmosphericOverlays(ctx);
+    const introBoss = this.phase === 'boss_cutscene' ? this.enemies.find((e) => e.id === this.bossCutsceneBossId) : undefined;
+    this.titans.drawScreen(
+      ctx,
+      this.viewW,
+      this.viewH,
+      introBoss?.titan
+        ? {
+            x: this.viewW / 2 + (introBoss.x - this.camX) * this.camZoom,
+            y: this.viewH / 2 + (introBoss.y - introBoss.titan.def.height * 0.5 - this.camY) * this.camZoom,
+            k: Math.min(1, this.bossCutsceneTimer / this.bossCutsceneDuration),
+            red: introBoss.titan.red,
+          }
+        : null
+    );
     this.cine.renderOverlay(ctx, this.viewW, this.viewH);
 
     // 12.5 Off-Screen Incoming Creature & Boss Directional Threat Indicators!
@@ -5013,6 +5353,7 @@ export class HellfallEngine {
     }
 
     this.renderChestPointers(ctx);
+    this.renderMerchantLayer(ctx);
 
     // 13. FOREGROUND FLYING CREATURE "VULTO" SILHOUETTES (fast dark shadows passing right across camera!)
     if (this.flyingVultos.length > 0) {
@@ -5026,6 +5367,327 @@ export class HellfallEngine {
     }
 
     ctx.restore();
+  }
+
+  /** Seta fora da tela e, no encontro, escurecimento com foco no mercador. */
+  private renderMerchantLayer(ctx: CanvasRenderingContext2D) {
+    const m = this.merchant;
+    if (!m) return;
+    const sx = this.viewW / 2 + (m.x - this.camX) * this.camZoom;
+    const sy = this.viewH / 2 + (m.y - 60 - this.camY) * this.camZoom;
+    if (this.phase === 'merchant') {
+      const k = Math.min(1, this.merchantIntro / 1.1);
+      const dark = ctx.createRadialGradient(sx, sy, 40 * this.camZoom, sx, sy, Math.max(this.viewW, this.viewH) * 0.7);
+      dark.addColorStop(0, `rgba(0,0,0,${0.15 * k})`);
+      dark.addColorStop(0.35, `rgba(0,0,0,${0.82 * k})`);
+      dark.addColorStop(1, `rgba(0,0,0,${0.97 * k})`);
+      ctx.fillStyle = dark;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+      ctx.save();
+      ctx.translate(this.viewW / 2, this.viewH / 2);
+      ctx.scale(this.camZoom, this.camZoom);
+      ctx.translate(-this.camX, -this.camY);
+      drawMerchant(ctx, m, this.elapsedSeconds + this.merchantIntro, false);
+      ctx.restore();
+      // barras de cinema
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, this.viewW, this.viewH * 0.1 * k);
+      ctx.fillRect(0, this.viewH * (1 - 0.1 * k), this.viewW, this.viewH * 0.1 * k);
+      return;
+    }
+    if (this.phase !== 'playing' || (sx > 0 && sx < this.viewW && sy > 0 && sy < this.viewH)) return;
+    const px = Math.max(44, Math.min(this.viewW - 44, sx));
+    const py = Math.max(110, Math.min(this.viewH - 130, sy));
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.fillStyle = 'rgba(10,4,12,0.9)';
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(-9, -3, 5, 4);
+    ctx.fillRect(4, -3, 5, 4);
+    ctx.font = 'bold 10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fecaca';
+    ctx.fillText(`MERCADOR ${Math.ceil(m.life)}s`, 0, 36);
+    ctx.restore();
+  }
+
+  // ---------- habilidade, relíquias profanas e mercador ----------
+
+  private updateVitality(dt: number) {
+    const p = this.player;
+    this.sinceHurt += dt;
+    if (!this.cursed && this.sinceHurt > 5 && p.hp > 0 && this.defeatDelayTimer <= 0) {
+      p.hp = Math.min(p.maxHp, p.hp + 1.5 * dt);
+    }
+    // o pacto do mercador impede qualquer recuperação de vida
+    if (this.cursed) {
+      if (p.hp > this.hpCeil && this.hpCeil > 0) p.hp = this.hpCeil;
+      this.hpCeil = p.hp;
+    }
+  }
+
+  private updateHunterSkill(dt: number) {
+    if (this.skillCd > 0) this.skillCd = Math.max(0, this.skillCd - dt);
+    if (this.critBuff > 0) {
+      this.critBuff -= dt;
+      if (this.critBuff <= 0) {
+        this.player.critChance -= 1;
+        this.player.fireRateMult /= 1.3;
+      }
+    }
+    if (this.overdrive) {
+      this.overdrive.time -= dt;
+      for (const w of this.weapons) {
+        w.ammo = w.maxAmmo;
+        w.reloading = false;
+        w.reloadProgress = 0;
+      }
+      if (this.overdrive.time <= 0) {
+        this.player.fireRateMult /= this.overdrive.mult;
+        this.overdrive = null;
+      }
+    }
+  }
+
+  public activateSkill() {
+    if (this.phase !== 'playing' || this.skillCd > 0 || this.defeatDelayTimer > 0) return;
+    const p = this.player;
+    const h = this.hunter;
+    const power = p.damageMult * (1 + (p.level - 1) * 0.07);
+    const around = (r: number) => this.enemies.filter((e) => e.alive && Math.hypot(e.x - p.x, e.y - p.y) < r);
+    const hit = (e: EnemyActor, dmg: number, push = 200) => {
+      const d = Math.hypot(e.x - p.x, e.y - p.y) || 1;
+      this.damageEnemy(e, Math.round(dmg * power), p.critChance, push, (e.x - p.x) / d, (e.y - p.y) / d, h.color);
+    };
+    this.skillCdMax = h.skill.cooldown * (1 - Math.min(0.6, this.skillHaste));
+    this.skillCd = this.skillCdMax;
+    p.powerAnimTimer = 0.4;
+    this.cine.flash(p.x, p.y, 380, h.color, 0.7);
+    this.spawnRing(p.x, p.y, 150, h.color);
+    soundEngine.play3('relic');
+
+    switch (h.id) {
+      case 'kael':
+        for (let i = 0; i < 8; i++) {
+          this.fireWeapon({ weaponId: 'espingarda_infernal', level: 4, ammo: 9, maxAmmo: 9, reloading: false, reloadProgress: 0, cooldown: 0 }, (i / 8) * Math.PI * 2, false);
+        }
+        break;
+      case 'lyra':
+        if (this.critBuff <= 0) {
+          p.critChance += 1;
+          p.fireRateMult *= 1.3;
+        }
+        this.critBuff = 6;
+        break;
+      case 'brutus':
+        p.shield += 90;
+        this.triggerExplosion(p.x, p.y, 200, Math.round(80 * power), '#d6a35c', '#fef3c7');
+        break;
+      case 'nyx': {
+        const mx = this.getMoveInputX();
+        const my = this.getMoveInputY();
+        const len = Math.hypot(mx, my);
+        const dx = len > 0.1 ? mx / len : Math.cos(p.aimAngle);
+        const dy = len > 0.1 ? my / len : Math.sin(p.aimAngle);
+        this.triggerExplosion(p.x, p.y, 170, Math.round(150 * power), '#a855f7', '#e9d5ff');
+        for (let i = 0; i < 6; i++) {
+          this.spawnDashAfterimage();
+          p.x += dx * 40;
+          p.y += dy * 40;
+        }
+        p.invulnTimer = Math.max(p.invulnTimer, 2.5);
+        break;
+      }
+      case 'victor':
+        if (!this.overdrive) {
+          p.fireRateMult *= 1.8;
+          this.overdrive = { time: 6, mult: 1.8 };
+        } else this.overdrive.time = 6;
+        break;
+      case 'seraphine':
+        for (const e of around(520)) {
+          this.activeLasers.push({ x1: e.x, y1: e.y - 380, x2: e.x, y2: e.y, primaryColor: '#fbbf24', secondaryColor: '#fffbeb', power: 2, life: 0.3 });
+          hit(e, 140, 0);
+        }
+        p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * 0.25));
+        break;
+      case 'ryu':
+        for (const e of around(250)) {
+          const a = Math.atan2(e.y - p.y, e.x - p.x) - p.aimAngle;
+          if (Math.abs(Math.atan2(Math.sin(a), Math.cos(a))) < 1.75) hit(e, 230, 340);
+        }
+        for (let i = -6; i <= 6; i++) {
+          const a = p.aimAngle + i * 0.27;
+          this.vfx.spawnMuzzleBlast(p.x + Math.cos(a) * 110, p.y - 18 + Math.sin(a) * 90, a, '#fb923c', '#fff7ed', 1.1);
+        }
+        break;
+      case 'morgana':
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          this.hazards.push({ active: true, x: p.x + Math.cos(a) * 125, y: p.y + Math.sin(a) * 90, radius: 70, dps: Math.round(65 * power), life: 7, maxLife: 7, kind: 'acid', fromPlayer: true });
+        }
+        break;
+      case 'dorian': {
+        const list = around(270);
+        for (const e of list) hit(e, 105, -60);
+        p.hp = Math.min(p.maxHp, p.hp + Math.min(45, list.length * 4));
+        break;
+      }
+      case 'raven':
+        for (const e of this.findNearestEnemies(p.x, p.y, 620, 14)) {
+          this.vfx.spawnGroundStrike(e.x, e.y, 56, '#60a5fa', '#e0f2fe', false);
+          this.triggerChainLightning(e, Math.round(50 * power), 1);
+          hit(e, 150, 40);
+        }
+        break;
+    }
+    this.emitHud(true);
+  }
+
+  private dropProfane(relic: ProfaneRelic | null, x: number, y: number) {
+    if (!relic || this.groundRelics.length >= 6) return;
+    this.groundRelics.push({ x, y, id: relic.id, t: 0 });
+    soundEngine.playChestBeacon();
+  }
+
+  private updateProfane(dt: number) {
+    this.mapRelicTimer -= dt;
+    if (this.mapRelicTimer <= 0) {
+      this.mapRelicTimer = 40;
+      const spot = this.findOpenSpawnSpot(220, 400);
+      this.dropProfane(rollProfane('map'), spot.x, spot.y);
+    }
+    const p = this.player;
+    for (let i = this.groundRelics.length - 1; i >= 0; i--) {
+      const g = this.groundRelics[i];
+      g.t += dt;
+      if (g.t > 90) {
+        this.groundRelics.splice(i, 1);
+        continue;
+      }
+      if (g.t > 0.7 && Math.hypot(p.x - g.x, p.y - g.y) < 36) {
+        this.groundRelics.splice(i, 1);
+        this.takeProfane(PROFANE_RELICS[g.id]);
+      }
+    }
+  }
+
+  private takeProfane(relic: ProfaneRelic) {
+    const duplicate = this.profane.has(relic.id);
+    if (duplicate) this.soulsCollected += 25;
+    else {
+      this.profane.add(relic.id);
+      const p = this.player;
+      for (const [stat, value] of Object.entries(relic.stats) as [keyof ProfaneRelic['stats'], number][]) {
+        if (stat === 'skillHaste') this.skillHaste += value;
+        else {
+          p[stat] += value;
+          if (stat === 'maxHp') p.hp += value;
+        }
+      }
+      this.cine.flash(p.x, p.y, 320, relic.color, 0.8);
+    }
+    soundEngine.playXpPickup(true);
+    this.callbacks.onProfaneRelic?.(relic.id, duplicate);
+    this.emitHud(true);
+  }
+
+  private merchantSmoke(x: number, y: number) {
+    for (let i = 0; i < 46; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 20 + Math.random() * 90;
+      this.particles.spawn({
+        x, y, z: Math.random() * 60, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd * 0.6, vz: 20 + Math.random() * 70,
+        size: 7 + Math.random() * 9, life: 0.8 + Math.random() * 0.7, color: i % 5 === 0 ? '#7f1d1d' : '#120a18',
+        kind: 'smoke', gravity: -12, rot: 0, vrot: 0,
+      });
+    }
+  }
+
+  public spawnMerchantNow(dist = 170) {
+    const spot = this.findOpenSpawnSpot(dist, dist + 40);
+    this.merchantSpawned = true;
+    this.merchantTimer = Infinity;
+    this.merchant = { x: spot.x, y: spot.y, t: 0, life: MERCHANT_LIFE };
+    this.merchantSmoke(spot.x, spot.y);
+    this.cine.announce('O MERCADOR DAS SOMBRAS', 'ALGO SURGIU DO NADA...', '#b91c1c');
+    soundEngine.playWarning();
+  }
+
+  private updateMerchant(dt: number) {
+    const m = this.merchant;
+    if (!m) {
+      if (this.merchantSpawned || !Number.isFinite(this.merchantTimer)) return;
+      this.merchantTimer -= dt;
+      const busy = this.titans.omen || this.enemies.some((e) => e.isBoss && e.alive);
+      if (this.merchantTimer <= 0 && !busy) this.spawnMerchantNow(240);
+      return;
+    }
+    m.t += dt;
+    m.life -= dt;
+    if (m.life <= 0) {
+      this.dismissMerchant();
+      return;
+    }
+    if (m.t > 1.2 && this.defeatDelayTimer <= 0 && !this.weaponOffer && Math.hypot(this.player.x - m.x, this.player.y - m.y) < MERCHANT_REACH) {
+      const stock = merchantOffers(this.weapons.map((w) => w.weaponId));
+      if (!stock.length) return;
+      this.merchantStock = stock;
+      this.merchantIntro = 0;
+      this.phase = 'merchant';
+      this.cine.clearAnnounce();
+      this.keys.clear();
+      this.mouseDown = false;
+      this.trauma = 0;
+      document.body.dataset.state = 'merchant';
+      soundEngine.play3('relic');
+      this.emitHud(true);
+    }
+  }
+
+  private updateMerchantScene(dt: number) {
+    const m = this.merchant;
+    if (!m) return;
+    this.merchantIntro += dt;
+    const k = 1 - Math.exp(-3.2 * dt);
+    this.camX += (m.x - this.camX) * k;
+    this.camY += (m.y - 62 - this.camY) * k;
+    this.camZoom += (3 - this.camZoom) * (1 - Math.exp(-2.4 * dt));
+    this.updateParticles(dt);
+  }
+
+  private dismissMerchant() {
+    if (this.merchant) this.merchantSmoke(this.merchant.x, this.merchant.y);
+    this.merchant = null;
+    this.merchantSpawned = true;
+    this.merchantTimer = merchantDelay(this.difficulty.tier, false);
+  }
+
+  /** `deal` null recusa. Aceitar sacrifica a arma do slot e acaba com a regeneração. */
+  public resolveMerchant(deal: { weaponId: string; slot: number } | null) {
+    if (this.phase !== 'merchant') return;
+    this.phase = 'playing';
+    document.body.dataset.state = 'playing';
+    this.player.invulnTimer = Math.max(this.player.invulnTimer, 2);
+    this.dismissMerchant();
+    if (deal && this.weapons[deal.slot] && this.merchantStock.includes(deal.weaponId)) {
+      this.weapons[deal.slot] = this.equipped(deal.weaponId, 3);
+      this.activeWeaponIndex = deal.slot;
+      this.syncBossPassives();
+      this.cursed = true;
+      this.hpCeil = this.player.hp;
+      this.cine.announce('PACTO SELADO', getWeaponById(deal.weaponId).name.toUpperCase(), '#dc2626');
+      this.cine.flash(this.player.x, this.player.y, 520, '#dc2626', 1);
+      this.cine.lensBlood(4);
+      soundEngine.playShotgunPump();
+    }
+    this.emitHud(true);
   }
 
   /** Escuridão com luzes dinâmicas, névoa e brasas. */
@@ -5071,9 +5733,11 @@ export class HellfallEngine {
     let burning = 0;
     for (const e of this.enemies) {
       if (!e.alive) continue;
+      if (e.titan) continue;
       if (e.isBoss) add(e.x, e.y - 60, 260, '#ff2a2a', 0.85, 0.18);
       else if (e.burnTimer > 0 && ++burning < 14) add(e.x, e.y - 20, 80, '#ff6a00', 0.7, 0.2);
     }
+    this.titans.lights(add, this.enemies.filter((e) => e.titan && e.alive));
     const darkness = this.biome.id === 'infernal_lava' ? 0.42 : 0.56;
     this.cine.renderLighting(ctx, this.viewW, this.viewH, lights, darkness);
     this.cine.renderAtmosphere(ctx, this.viewW, this.viewH, this.camX, this.camY, EMBER_BY_BIOME[this.biome.id] ?? '#b45309');
@@ -5127,6 +5791,7 @@ export class HellfallEngine {
       aimAngle: p.aimAngle,
       recoilOffset: p.recoilOffset,
       reloadProgress: activeW?.reloadProgress ?? 0,
+      landProgress: this.phase === 'intro' ? Math.max(0, Math.min(1, (this.introTime - 1.25) / 1.9)) : 1,
       weapon: weaponDef,
       weaponLevel: activeW?.level ?? 1,
       hitFlash: p.hitFlash > 0,
@@ -5137,7 +5802,7 @@ export class HellfallEngine {
     // Cinematic Multi-Layered Gameplay-Only Muzzle Flash Starburst & Blast Cone!
     if (p.muzzleFlashTimer > 0) {
       const mx = p.x + Math.cos(p.aimAngle) * 30;
-      const my = p.y - 24 + Math.sin(p.aimAngle) * 20;
+      const my = p.y - 34 + Math.sin(p.aimAngle) * 22;
       const flashScale = 0.8 + (p.muzzleFlashTimer / 0.085) * 0.55;
       ctx.save();
       ctx.translate(mx, my);
@@ -5180,9 +5845,9 @@ export class HellfallEngine {
     // Compact diegetic reload bar over hunter while reloading
     if (activeW?.reloading && this.phase === 'playing') {
       ctx.fillStyle = 'rgba(10, 8, 10, 0.8)';
-      ctx.fillRect(p.x - 18, p.y - 68, 36, 5);
+      ctx.fillRect(p.x - 18, p.y - 84, 36, 5);
       ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(p.x - 17, p.y - 67, Math.round(34 * activeW.reloadProgress), 3);
+      ctx.fillRect(p.x - 17, p.y - 83, Math.round(34 * activeW.reloadProgress), 3);
     }
   }
 
@@ -5289,6 +5954,12 @@ export class HellfallEngine {
   }
 
   private drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyActor) {
+    if (e.titan) {
+      if (!e.alive) return;
+      const introK = this.bossCutsceneDuration > 0 ? Math.min(1, this.bossCutsceneTimer / this.bossCutsceneDuration) : 1;
+      this.titans.drawBoss(ctx, e, introK);
+      return;
+    }
     // cadáveres são desenhados pelo GoreSystem
     if (!e.alive) return;
     const t = this.elapsedSeconds;

@@ -5,6 +5,8 @@ export type GamePhase =
   | 'boss_cutscene'
   | 'levelup'
   | 'chest_reward'
+  | 'boss_weapon'
+  | 'merchant'
   | 'paused'
   | 'gameover'
   | 'victory';
@@ -72,6 +74,8 @@ export type DifficultyId =
 
 export type HunterAnimState =
   | 'idle'
+  | 'airdrop'
+  | 'land'
   | 'walk'
   | 'run'
   | 'shoot'
@@ -362,9 +366,17 @@ export interface GameSettings {
   damageNumbers: boolean;
   qualityMode: 'high' | 'balanced' | 'performance';
   cameraZoom: number;
+  /** 0 sem gore · 1 reduzido · 2 completo */
+  goreLevel?: number;
 }
 
 export interface SaveData {
+  selectedSkinId?: string;
+  collection?: number[];
+  bossWeapons?: string[];
+  profaneFound?: number[];
+  /** migração: versão 2 começa no Difícil */
+  version?: number;
   weaponForge: Record<string, number>;
   souls: number;
   bestScore: number;
@@ -444,6 +456,7 @@ export interface ChestRewardModalState {
 }
 
 export interface BossHudInfo {
+  tier: number;
   name: string;
   title: string;
   hp: number;
@@ -479,6 +492,8 @@ export interface RunSummary {
 }
 
 export interface HudSnapshot {
+  relics: import('./titans/relics').HeldRelic[];
+  weaponOffer: import('./titans/relics').WeaponOffer | null;
   ragePct: number;
   rageActive: boolean;
   phase: GamePhase;
@@ -503,6 +518,10 @@ export interface HudSnapshot {
   score: number;
   objectiveText: string;
   activeWeaponIndex: number;
+  skill?: { name: string; color: string; remaining: number; cooldown: number };
+  cursed?: boolean;
+  merchantStock?: string[] | null;
+  profaneIds?: number[];
   weapons: EquippedWeaponState[];
   powers: EquippedPowerState[];
   boss: BossHudInfo | null;

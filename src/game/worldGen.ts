@@ -614,7 +614,7 @@ export class ProceduralWorld {
       const roll = hash2d(wx, wy, this.seed + 709);
       const kind: WorldProp['kind'] = pickPropKindForBiome(b.id, roll);
       let radius = 20;
-      let hp = 9999;
+      let hp = 260;
       let destructibleType: WorldProp['destructibleType'];
 
       if (kind === 'bio_tree') {

@@ -2,13 +2,12 @@ import { WEAPONS } from './data/weapons';
 import { BiomeId, CreatureDefinition, PowerId, SuitDefinition } from './types';
 
 // Todos os sprites são arte nova, pré-recortada por scripts/process-art.mjs e embutida no build.
-const ART = import.meta.glob('../assets/art/*.webp', { eager: true, query: '?inline', import: 'default' }) as Record<
-  string,
-  string
->;
+const ART = import.meta.glob(['../assets/art/*.webp', '../assets/v3/tb_*.webp', '../assets/v3/bw_*.webp', '../assets/v4/*.webp'], {
+  eager: true, query: '?inline', import: 'default',
+}) as Record<string, string>;
 
 export function artUrl(name: string): string {
-  return ART[`../assets/art/${name}.webp`] ?? '';
+  return ART[`../assets/art/${name}.webp`] ?? ART[`../assets/v3/${name}.webp`] ?? ART[`../assets/v4/${name}.webp`] ?? '';
 }
 
 export type UiFrameKind = 'portrait' | 'weapon' | 'power' | 'crest';
@@ -281,6 +280,16 @@ export function getOutlinedSprite(
 
 
 const unarmedCache = new Map<string, HunterRunAnimSet>();
+let hunterSkin = 'kael';
+export const getHunterSkinId = () => hunterSkin;
+
+/** Troca o visual do caçador ('' volta ao traje). Limpa os quadros em cache. */
+export function setHunterSkin(id: string) {
+  if (id === hunterSkin) return;
+  hunterSkin = id;
+  unarmedCache.clear();
+  for (const key of [...outlinedCache.keys()]) if (key.startsWith('h_')) outlinedCache.delete(key);
+}
 
 export function getAtlasHunterUnarmedAnim(suit: SuitDefinition): HunterRunAnimSet | null {
   if (!loaded) return null;
@@ -288,6 +297,8 @@ export function getAtlasHunterUnarmedAnim(suit: SuitDefinition): HunterRunAnimSe
   if (cached) return cached;
   const cfg = UNARMED_ARCHETYPE_MAP[suit.id] ?? { row: 0 };
   const frame = (i: number) => {
+    const skinned = hunterSkin ? images.get(`skin_${hunterSkin}_${i}`) : undefined;
+    if (skinned) return skinned;
     const src = images.get(`hunter_${cfg.row}_${i}`)!;
     return cfg.tint && cfg.tintAlpha ? getTintedSprite(src, `hunter:${suit.id}:${i}`, cfg.tint, cfg.tintAlpha) : src;
   };
@@ -311,7 +322,7 @@ export function getAtlasEpicChest(tier: 'demonic' | 'legendary', open: boolean):
 }
 
 export function getAtlasWeaponSprite(weaponId: string): HTMLCanvasElement | null {
-  return getArt(`weapon_${WEAPON_INDEX_MAP[weaponId] ?? 0}`);
+  return getArt(weaponId.startsWith('dark_') ? `dw_${weaponId.slice(5)}` : weaponId.startsWith('boss_') ? `bw_${weaponId.slice(5)}` : `weapon_${WEAPON_INDEX_MAP[weaponId] ?? 0}`);
 }
 
 export function getAtlasCreatureFrame(

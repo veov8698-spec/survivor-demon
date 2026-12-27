@@ -9,6 +9,7 @@
 | `src/game/data/powers.ts` | 18 poderes e melhorias permanentes |
 | `src/game/data/difficulties.ts` | 9 dificuldades |
 | `src/game/fx/explosions.ts` | explosões e crateras |
+| `src/game/titans/` | chefes, IA, relíquias (ver `CHEFES-E-DESTRUICAO.md`) |
 | `src/game/fx/arcaneShots.ts` | desenho dos projéteis especiais |
 | `src/game/sfx.ts` / `audio.ts` | síntese dos efeitos / música e reprodução |
 | `src/components/` | menu, arsenal, HUD, cartas |

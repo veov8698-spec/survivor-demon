@@ -10,9 +10,6 @@ export const BossCutsceneOverlay: React.FC<BossCutsceneOverlayProps> = ({
   cutscene,
   onSkip,
 }) => {
-  const isDragon = cutscene.archetype.startsWith('dragon');
-  const isGlutton = cutscene.archetype.startsWith('glutton');
-
   return (
     <div
       role="status"
@@ -34,11 +31,7 @@ export const BossCutsceneOverlay: React.FC<BossCutsceneOverlayProps> = ({
           <span>ONDA {cutscene.wave}</span>
           <span aria-hidden="true">·</span>
           <span style={{ color: cutscene.accentColor }}>
-            {isDragon
-              ? 'AMEAÇA DRACÔNICA AÉREA'
-              : isGlutton
-              ? 'ABOMINAÇÃO COLOSSAL'
-              : 'CHEFE PROFANO DESPERTO'}
+            {cutscene.epithet}
           </span>
         </div>
 

@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArsenalModal } from './components/modals/ArsenalModal';
 import { ForgeModal } from './components/ForgeModal';
-import { RageMeter } from './components/hud/RageMeter';
+import { ArenaModal } from './components/ArenaModal';
+import { FlowStep, PreGameFlow } from './components/PreGameFlow';
+import { HunterSelect } from './components/Hunters';
+import { MerchantOverlay } from './components/MerchantOverlay';
+import { RelicsModal } from './components/RelicsModal';
+import { getHunter } from './game/data/hunters';
+import { PROFANE_RELICS } from './game/data/profaneRelics';
+import { artUrl } from './game/spriteAtlas';
+import { BossWeaponModal } from './components/BossWeaponModal';
+import { CollectionModal } from './components/CollectionModal';
+import { PortsModal } from './components/PortsModal';
+import { COL_COLORS, COLLECTION, relicIcon } from './game/data/collection';
+import { setHunterSkin } from './game/spriteAtlas';
 import { BestiaryModal } from './components/BestiaryModal';
 import { ChestRewardModal } from './components/ChestRewardModal';
 import { GameHud } from './components/GameHud';
@@ -12,6 +24,7 @@ import { SuitsModal } from './components/SuitsModal';
 import { MenuModalId, TitleScreen } from './components/TitleScreen';
 import { ExitModal, SettingsModal, UpgradesModal } from './components/UpgradesAndSettingsModals';
 import { soundEngine } from './game/audio';
+import { RARITY_INFO, relicById } from './game/titans/relics';
 import { META_UPGRADES } from './game/data/powers';
 import { SUITS } from './game/data/suits';
 import { HellfallEngine } from './game/engine';
@@ -64,6 +77,8 @@ function createInitialHud(save: SaveData): HudSnapshot {
     introCaption: '',
     levelUpChoices: [],
     chestReward: null,
+    relics: [],
+    weaponOffer: null,
     runSummary: null,
     biomeName: '',
     difficultyName: '',
@@ -79,9 +94,22 @@ export default function App() {
   const [save, setSave] = useState<SaveData>(() => loadSaveData());
   const [hud, setHud] = useState<HudSnapshot>(() => createInitialHud(loadSaveData()));
   const [activeModal, setActiveModal] = useState<MenuModalId>(null);
-  const [startingWeaponId, setStartingWeaponId] = useState<string>('espingarda_infernal');
-  const [startingPowerId, setStartingPowerId] = useState<PowerId>('fire_nova');
+  const [startingWeaponId, setStartingWeaponId] = useState<string>(() => getHunter(loadSaveData().selectedSkinId).weaponId);
+  const [startingPowerId, setStartingPowerId] = useState<PowerId>(() => getHunter(loadSaveData().selectedSkinId).powerId);
 
+  const [flow, setFlow] = useState<FlowStep | null>(null);
+  const [toast, setToast] = useState<{ id: number; key: number } | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 2600);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+  const [relicToast, setRelicToast] = useState<{ id: number; duplicate: boolean; key: number } | null>(null);
+  useEffect(() => {
+    if (!relicToast) return;
+    const t = window.setTimeout(() => setRelicToast(null), 3800);
+    return () => window.clearTimeout(t);
+  }, [relicToast]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<HellfallEngine | null>(null);
   const saveRef = useRef<SaveData>(save);
@@ -90,6 +118,7 @@ export default function App() {
     saveRef.current = save;
     saveSaveData(save);
     soundEngine.updateSettings(save.settings);
+    setHunterSkin(getHunter(save.selectedSkinId).id);
     engineRef.current?.updateSave(save);
   }, [save]);
 
@@ -121,6 +150,19 @@ export default function App() {
           totalRuns: prev.totalRuns + 1,
         }));
       },
+      onBossWeapon: (weaponId: string) => {
+        setSave((prev) =>
+          prev.bossWeapons?.includes(weaponId) ? prev : { ...prev, bossWeapons: [...(prev.bossWeapons ?? []), weaponId] }
+        );
+      },
+      onRelicCollected: (id: number) => {
+        setToast({ id, key: performance.now() });
+        setSave((prev) => (prev.collection?.includes(id) ? prev : { ...prev, collection: [...(prev.collection ?? []), id] }));
+      },
+      onProfaneRelic: (id: number, duplicate: boolean) => {
+        setRelicToast({ id, duplicate, key: performance.now() });
+        setSave((prev) => (prev.profaneFound?.includes(id) ? prev : { ...prev, profaneFound: [...(prev.profaneFound ?? []), id] }));
+      },
       onZoomChanged: (zoom: number) => {
         setSave((prev) => {
           if (Math.abs((prev.settings.cameraZoom ?? 1) - zoom) < 0.001) return prev;
@@ -133,6 +175,8 @@ export default function App() {
     });
 
     engineRef.current = engine;
+    // gancho de testes automatizados (?debug=1)
+    if (new URLSearchParams(window.location.search).get('debug') === '1') (window as unknown as { __engine: HellfallEngine }).__engine = engine;
     engine.startLoop();
 
     // Support ?autostart=1, ?biome=<id>, and ?weapon=<id> for direct arena entry and testing
@@ -150,6 +194,9 @@ export default function App() {
     }
     if (params.get('autostart') === '1') {
       engine.startRun(true, paramWeapon);
+      const titan = params.get('titan');
+      if (titan) engine.spawnTitanNow(titan, Math.max(1, Math.min(4, Number(params.get('tier') ?? 1))) as 1 | 2 | 3 | 4);
+      if (params.get('merchant') === '1') engine.spawnMerchantNow(120);
       if (params.get('boss') === '1') {
         const bw = Number(params.get('bossWave') ?? '1');
         engine.spawnWaveBossNow(Number.isFinite(bw) ? bw : 1);
@@ -176,13 +223,21 @@ export default function App() {
 
   useEffect(() => {
     soundEngine.setMusicDucked(
-      hud.phase === 'paused' || hud.phase === 'levelup' || hud.phase === 'chest_reward'
+      hud.phase === 'paused' || hud.phase === 'levelup' || hud.phase === 'chest_reward' || hud.phase === 'boss_weapon' || hud.phase === 'merchant'
     );
   }, [hud.phase]);
+
+  const handleSelectHunter = useCallback((id: string) => {
+    const hunter = getHunter(id);
+    setSave((prev) => ({ ...prev, selectedSkinId: hunter.id }));
+    setStartingWeaponId(hunter.weaponId);
+    setStartingPowerId(hunter.powerId);
+  }, []);
 
   const handleStartGame = useCallback(
     (skipIntro = false) => {
       setActiveModal(null);
+      setFlow(null);
       soundEngine.ensureMusicPlaying();
       engineRef.current?.startRun(skipIntro, startingWeaponId, startingPowerId);
       canvasRef.current?.focus();
@@ -277,23 +332,109 @@ export default function App() {
         className="block w-full h-full pixel-canvas outline-none cursor-crosshair"
       />
 
-      {hud.phase === 'playing' && (
-        <RageMeter pct={hud.ragePct} active={hud.rageActive} onActivate={() => engineRef.current?.activateRage()} />
+      {hud.phase === 'merchant' && hud.merchantStock && (
+        <MerchantOverlay stock={hud.merchantStock} weapons={hud.weapons} cursed={Boolean(hud.cursed)} onResolve={(deal) => engineRef.current?.resolveMerchant(deal)} />
+      )}
+
+      {relicToast && hud.phase !== 'title' && (
+        <div key={relicToast.key} role="status" className="absolute left-1/2 -translate-x-1/2 bottom-28 z-30 flex items-center gap-3 rounded-lg bg-black/85 border px-4 py-2 pointer-events-none" style={{ borderColor: PROFANE_RELICS[relicToast.id].color }}>
+          <img src={artUrl(`pr_${relicToast.id}`)} alt="" className="h-11 w-11" />
+          <span className="text-xs text-white">
+            <b className="block text-sm" style={{ color: PROFANE_RELICS[relicToast.id].color }}>{PROFANE_RELICS[relicToast.id].name}</b>
+            {relicToast.duplicate ? 'Repetida: +25 almas' : PROFANE_RELICS[relicToast.id].desc}
+          </span>
+        </div>
+      )}
+
+      {(hud.profaneIds?.length ?? 0) > 0 && hud.phase === 'playing' && (
+        <ul aria-label="Relíquias profanas" className="absolute right-3 top-24 z-10 flex flex-col flex-wrap-reverse gap-1 max-h-[45vh] pointer-events-none">
+          {hud.profaneIds!.map((id) => (
+            <li key={id} className="h-9 w-9 rounded-md bg-black/65 border p-0.5" style={{ borderColor: PROFANE_RELICS[id].color }}>
+              <img src={artUrl(`pr_${id}`)} alt={PROFANE_RELICS[id].name} className="h-full w-full" />
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {hud.phase === 'boss_weapon' && hud.weaponOffer && (
+        <BossWeaponModal offer={hud.weaponOffer} weapons={hud.weapons} onResolve={(slot) => engineRef.current?.resolveWeapon(slot)} />
+      )}
+
+      {toast && hud.phase !== 'title' && (
+        <div key={toast.key} role="status" className="absolute right-3 top-1/3 z-10 flex items-center gap-2 rounded-xl bg-black/75 border px-3 py-2 pointer-events-none" style={{ borderColor: COL_COLORS[COLLECTION[toast.id].rarity] }}>
+          <img src={relicIcon(toast.id)} alt="" className="h-9 w-9" />
+          <span className="text-xs text-white">
+            <b className="block" style={{ color: COL_COLORS[COLLECTION[toast.id].rarity] }}>Relíquia {COLLECTION[toast.id].rarity}</b>
+            {COLLECTION[toast.id].name}
+          </span>
+        </div>
+      )}
+
+      {hud.relics.length > 0 && hud.phase !== 'title' && (
+        <ul aria-label="Relíquias" className="absolute left-2 top-1/2 -translate-y-1/2 z-10 flex flex-col gap-1 pointer-events-none">
+          {hud.relics.map((r) => (
+            <li key={r.id} title={relicById(r.id).name} className="h-9 w-9 rounded-lg bg-black/60 border flex items-center justify-center text-lg"
+              style={{ borderColor: r.awakened ? RARITY_INFO[r.rarity].color : '#444', filter: r.awakened ? undefined : 'grayscale(1) opacity(0.55)' }}>
+              {relicById(r.id).icon}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {hud.phase === 'title' && flow && (
+        <PreGameFlow
+          step={flow}
+          biomeId={save.selectedBiomeId}
+          skinId={getHunter(save.selectedSkinId).id}
+          onSelectBiome={handleSelectBiome}
+          onSelectSkin={handleSelectHunter}
+          onStep={setFlow}
+          onReady={() => handleStartGame(false)}
+        />
       )}
 
       {/* Title Screen & Sub-Menus */}
-      {hud.phase === 'title' && (
+      {hud.phase === 'title' && !flow && (
         <>
           <TitleScreen
             save={save}
             activeModal={activeModal}
             startingWeaponId={startingWeaponId}
-            onStartGame={() => handleStartGame(false)}
+            onStartGame={() => setFlow('skin')}
             onOpenModal={setActiveModal}
-            onSelectBiome={handleSelectBiome}
             onSelectDifficulty={handleSelectDifficulty}
             startingPowerId={startingPowerId}
           />
+
+          {activeModal === 'collection' && (
+            <CollectionModal owned={save.collection ?? []} weapons={save.bossWeapons ?? []} onClose={() => setActiveModal(null)} />
+          )}
+
+          {activeModal === 'relics' && <RelicsModal found={save.profaneFound ?? []} onClose={() => setActiveModal(null)} />}
+
+          {activeModal === 'ports' && <PortsModal onClose={() => setActiveModal(null)} />}
+
+          {activeModal === 'arena' && (
+            <ArenaModal
+              onClose={() => setActiveModal(null)}
+              onFight={(bossId, tier) => {
+                handleStartGame(true);
+                engineRef.current?.spawnTitanNow(bossId, tier);
+              }}
+            />
+          )}
+
+          {activeModal === 'skins' && (
+            <div role="dialog" aria-modal="true" aria-label="Visual do caçador" className="absolute inset-0 z-30 bg-black/90 overflow-y-auto flex p-4">
+              <div className="m-auto w-full max-w-4xl rounded-2xl border border-white/10 bg-[#0d0a10] p-5 flex flex-col gap-4">
+                <header className="flex justify-between items-center">
+                  <h2 className="font-display text-2xl font-extrabold text-white">Visual do caçador</h2>
+                  <button type="button" onClick={() => setActiveModal(null)} className="rounded-xl bg-red-700 hover:bg-red-600 px-5 py-2 text-sm font-bold cursor-pointer">Pronto</button>
+                </header>
+                <HunterSelect selected={getHunter(save.selectedSkinId).id} onSelect={handleSelectHunter} />
+              </div>
+            </div>
+          )}
 
           {activeModal === 'suits' && (
             <SuitsModal
@@ -358,6 +499,8 @@ export default function App() {
           onToggleMute={handleToggleMute}
           onTogglePause={() => engineRef.current?.togglePause()}
           onSelectWeapon={(idx) => engineRef.current?.selectWeaponSlot(idx)}
+          onSkill={() => engineRef.current?.activateSkill()}
+          onActivateRage={() => engineRef.current?.activateRage()}
           onTriggerPower={(key) => engineRef.current?.triggerPowerSlot(key)}
           onSkipIntro={() => engineRef.current?.skipIntro()}
           onVirtualStick={(x, y) => engineRef.current?.setVirtualStick(x, y)}

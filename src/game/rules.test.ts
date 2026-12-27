@@ -4,6 +4,7 @@ import {
   calculateDamage,
   calculatePlayerDamageTaken,
   canUnlockSuit,
+  computeBossDifficultyScaling,
   computePlayerBaseStats,
   computeWaveComposition,
   formatTimeMMSS,
@@ -284,4 +285,27 @@ test('boss catalog, rarity tiers, and orbital power counts scale accurately', ()
   assert.ok(getSpinningSawCount(5) > getSpinningSawCount(1));
   assert.ok(getOrbitalSkullCount(5) > getOrbitalSkullCount(1));
   assert.ok(getBladeSentinelCount(5) >= getBladeSentinelCount(1));
+});
+
+test('boss difficulty scaling keeps easy/medium baseline and strongly buffs bosses from hard upwards', () => {
+  const easy = computeBossDifficultyScaling('easy');
+  const med = computeBossDifficultyScaling('medium');
+  const hard = computeBossDifficultyScaling('hard');
+  const hardcore = computeBossDifficultyScaling('hardcore');
+  const apoc = computeBossDifficultyScaling('apocalypse');
+
+  assert.equal(easy.hpMult, 1);
+  assert.equal(med.hpMult, 1);
+  assert.equal(med.resistanceBonus, 0);
+
+  assert.ok(hard.hpMult >= 1.6);
+  assert.ok(hard.damageMult > 1.15);
+  assert.ok(hard.speedMult > 1.05);
+  assert.ok(hard.poiseMult > 1.3);
+  assert.ok(hard.resistanceBonus > 0);
+  assert.ok(hard.windupMult < 1 && hard.windupMult >= 0.72);
+  assert.ok(hardcore.hpMult > hard.hpMult);
+  assert.ok(apoc.hpMult > hardcore.hpMult);
+  assert.ok(apoc.attackRateMult > hard.attackRateMult);
+  assert.equal(apoc.comboBeforeEnrage, true);
 });

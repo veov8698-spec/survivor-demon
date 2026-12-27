@@ -220,6 +220,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
               <span className="text-xs text-[#e8dfd5]">Números de Dano</span>
             </label>
+
+            <label className="flex items-center gap-2.5 p-3 bg-[#141015] border border-[#523d32]/55 cursor-pointer">
+              <span className="text-xs text-[#e8dfd5]">Gore</span>
+              <select
+                value={settings.goreLevel ?? 2}
+                onChange={(e) => onUpdate({ ...settings, goreLevel: Number(e.target.value) })}
+                className="ml-auto bg-[#09080a] border border-[#523d32]/55 text-xs text-[#e8dfd5] px-2 py-1"
+              >
+                <option value={2}>Completo</option>
+                <option value={1}>Reduzido</option>
+                <option value={0}>Desligado</option>
+              </select>
+            </label>
           </div>
 
           <label className="block">

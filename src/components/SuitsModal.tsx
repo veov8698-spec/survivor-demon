@@ -47,7 +47,7 @@ export const SuitsModal: React.FC<SuitsModalProps> = ({
               SELEÇÃO DE TRAJES · 20 ARMADURAS ARTICULADAS
             </h2>
             <p className="text-xs text-[#b5a79a] mt-0.5 font-mono-num">
-              Desbloqueados: {save.unlockedSuitIds.length}/20 · Almas Disponíveis: {save.souls}
+              Trajes dão bônus; a aparência é a do caçador escolhido · {save.unlockedSuitIds.length}/20 · Almas: {save.souls}
             </p>
           </div>
           <button

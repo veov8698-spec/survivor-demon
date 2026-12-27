@@ -76,7 +76,7 @@ export interface WaveComposition {
 }
 
 /** Calmaria inicial (s) antes das primeiras criaturas, em qualquer dificuldade. */
-export const START_GRACE_SEC = 8;
+export const START_GRACE_SEC = 3;
 /** Calmaria após derrotar um chefe. */
 export const WAVE_BREAK_SEC = 10;
 /** Tempo (s) até a dificuldade escolhida atingir força total. */
@@ -86,8 +86,8 @@ export const MAX_POWERS = 4;
 const ENEMY_HP_BASE = 1.55;
 
 /**
- * Toda partida começa fácil e piora com o tempo: os multiplicadores da dificuldade
- * entram gradualmente ao longo de RAMP_FULL_SEC.
+ * A dificuldade escolhida vale desde o primeiro segundo e ainda cresce até +20%
+ * ao longo de RAMP_FULL_SEC.
  */
 export function computeWaveComposition(
   wave: number,
@@ -98,26 +98,74 @@ export function computeWaveComposition(
   const w = Math.max(1, Math.min(TOTAL_WAVES, wave));
   const t = Math.max(0, elapsedSec - START_GRACE_SEC);
   const ramp = Math.min(1, t / RAMP_FULL_SEC);
-  const opening = 0.75 + 0.25 * Math.min(1, t / 120);
-  const eased = (m: number) => {
-    const start = Math.min(1, m);
-    return start + (m - start) * ramp;
-  };
-  const count = eased(diff.enemyCountMult);
-  const baseCap = 6 + w * 9 + Math.min(10, t / 9);
+  const growth = 1 + 0.2 * ramp;
+  const count = diff.enemyCountMult;
+  const baseCap = 12 + w * 9 + Math.min(14, t / 8);
 
   return {
     wave: w,
     targetEnemyCap: Math.min(170, Math.round(baseCap * count)),
-    spawnIntervalSec: Math.max(0.24, (1.35 - w * 0.1) / Math.sqrt(count)),
+    spawnIntervalSec: Math.max(0.24, (1.0 - w * 0.07) / Math.sqrt(count)),
     allowFlying: w >= 2,
     flyingShare: w < 2 ? 0 : Math.min(0.28, 0.08 + (w - 2) * 0.03),
     largeShare: w < 3 ? 0 : Math.min(0.2, 0.04 + (w - 3) * 0.022),
     mediumShare: w < 2 ? 0.06 : Math.min(0.42, 0.14 + w * 0.03),
     hasBoss: w === TOTAL_WAVES || (w >= 3 && w % diff.bossFrequency === 0),
-    hpScale: ENEMY_HP_BASE * (1 + (w - 1) * 0.3) * eased(diff.hpMult) * opening,
-    damageScale: (1 + (w - 1) * 0.13) * eased(diff.damageMult) * opening,
-    speedScale: (1 + (w - 1) * 0.025) * eased(diff.speedMult) * (0.86 + 0.14 * ramp),
+    hpScale: ENEMY_HP_BASE * (1 + (w - 1) * 0.3) * diff.hpMult * growth,
+    damageScale: (1 + (w - 1) * 0.13) * diff.damageMult * growth,
+    speedScale: (1 + (w - 1) * 0.025) * diff.speedMult * (0.96 + 0.04 * ramp),
+  };
+}
+
+export interface BossDifficultyScaling {
+  hpMult: number;
+  damageMult: number;
+  speedMult: number;
+  attackRateMult: number;
+  windupMult: number;
+  recoverMult: number;
+  poiseMult: number;
+  resistanceBonus: number;
+  comboChance: number;
+  comboBeforeEnrage: boolean;
+  enrageThreshold: number;
+}
+
+/**
+ * Escala dedicada de chefes: no Fácil/Médio mantém o comportamento base;
+ * a partir do Difícil (tier >= 3), chefes recebem vida bem mais forte,
+ * maior dano, velocidade, resistência, postura e combos progressivos.
+ */
+export function computeBossDifficultyScaling(difficultyId: DifficultyId): BossDifficultyScaling {
+  const diff = getDifficultyById(difficultyId);
+  if (diff.tier < 3) {
+    return {
+      hpMult: 1,
+      damageMult: 1,
+      speedMult: 1,
+      attackRateMult: diff.attackRateMult,
+      windupMult: 1,
+      recoverMult: 1,
+      poiseMult: 1,
+      resistanceBonus: 0,
+      comboChance: 0,
+      comboBeforeEnrage: false,
+      enrageThreshold: 0.5,
+    };
+  }
+  const step = diff.tier - 2; // Difícil = 1 .. Apocalipse = 7
+  return {
+    hpMult: Number((1.35 + step * 0.3 + (step >= 4 ? (step - 3) * 0.05 : 0)).toFixed(2)),
+    damageMult: Number((1.18 + (step - 1) * 0.08).toFixed(2)),
+    speedMult: Number(Math.min(1.38, 1.08 + (step - 1) * 0.05).toFixed(2)),
+    attackRateMult: Number((diff.attackRateMult * (1.12 + (step - 1) * 0.04)).toFixed(2)),
+    windupMult: Number(Math.max(0.72, 0.92 - (step - 1) * 0.03).toFixed(2)),
+    recoverMult: Number(Math.max(0.65, 0.88 - (step - 1) * 0.035).toFixed(2)),
+    poiseMult: Number((1.35 + (step - 1) * 0.15).toFixed(2)),
+    resistanceBonus: Number(Math.min(0.24, 0.06 + (step - 1) * 0.03).toFixed(2)),
+    comboChance: Number(Math.min(0.6, 0.2 + (step - 1) * 0.065).toFixed(2)),
+    comboBeforeEnrage: diff.tier >= 5,
+    enrageThreshold: diff.tier >= 7 ? 0.6 : diff.tier >= 4 ? 0.55 : 0.5,
   };
 }
 
